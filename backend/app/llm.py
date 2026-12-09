@@ -18,7 +18,15 @@ class Tracer(Protocol):
 
 class MockLLM:
     def _answer(self, prompt: str) -> str:
-        question = prompt.splitlines()[0].replace("Question:", "", 1).strip()
+        question_line = next(
+            (
+                line
+                for line in prompt.splitlines()
+                if line.startswith("Question:")
+            ),
+            "Question:",
+        )
+        question = question_line.removeprefix("Question:").strip()
         return f"基于我的资料，对「{question}」的回答是：可以参考我的项目经历与技术栈。"
 
     def invoke(self, prompt: str) -> str:

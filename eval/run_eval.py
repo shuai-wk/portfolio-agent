@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app.db import PgVectorRepo  # noqa: E402
+from app.db import PgVectorRepo
 
 from embed import embed
 
@@ -45,7 +45,7 @@ def evaluate(questions: list[dict]) -> dict:
     for item in questions:
         question = item["question"]
         expected = set(item["expected_source_ids"])
-        vector = embed(question)
+        vector = embed(question, is_query=True)
         rows = repo.search(vector, top_k=TOP_K)
 
         retrieved: list[str] = []

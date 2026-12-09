@@ -21,7 +21,7 @@ class FakeEmbedder:
         self.dim = dim
         self.calls: list[str] = []
 
-    def embed(self, text: str) -> list[float]:
+    def embed(self, text: str, *, is_query: bool = False) -> list[float]:
         self.calls.append(text)
         return [0.1, 0.2, 0.3, 0.4][: self.dim]
 

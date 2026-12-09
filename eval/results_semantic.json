@@ -1,9 +1,9 @@
 {
   "num_questions": 30,
-  "hit_at_1": 0.43333333333333335,
-  "hit_at_3": 0.8,
-  "recall_at_5": 0.8666666666666667,
-  "mrr": 0.611111111111111,
+  "hit_at_1": 0.7333333333333333,
+  "hit_at_3": 0.8333333333333334,
+  "recall_at_5": 0.9,
+  "mrr": 0.7855555555555556,
   "details": [
     {
       "question": "你的职业定位是什么？",
@@ -12,41 +12,10 @@
       ],
       "retrieved_source_ids": [
         "proj_rag",
-        "proj_realtime",
-        "oss",
-        "exp_a"
-      ],
-      "hit_at_1": false,
-      "hit_at_3": false,
-      "recall_at_5": 0.0,
-      "mrr": 0.0
-    },
-    {
-      "question": "你有多少年工作经验？",
-      "expected_source_ids": [
-        "intro"
-      ],
-      "retrieved_source_ids": [
+        "education",
         "intro",
         "exp_b",
-        "proj_rag",
-        "exp_a",
-        "oss"
-      ],
-      "hit_at_1": true,
-      "hit_at_3": true,
-      "recall_at_5": 1.0,
-      "mrr": 1.0
-    },
-    {
-      "question": "你希望找什么方向的工作？",
-      "expected_source_ids": [
-        "intro"
-      ],
-      "retrieved_source_ids": [
-        "proj_rag",
-        "proj_realtime",
-        "intro"
+        "awards"
       ],
       "hit_at_1": false,
       "hit_at_3": true,
@@ -54,14 +23,49 @@
       "mrr": 0.3333333333333333
     },
     {
+      "question": "你有多少年工作经验？",
+      "expected_source_ids": [
+        "intro"
+      ],
+      "retrieved_source_ids": [
+        "exp_b",
+        "education",
+        "proj_rag",
+        "exp_a",
+        "intro"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "recall_at_5": 1.0,
+      "mrr": 0.2
+    },
+    {
+      "question": "你希望找什么方向的工作？",
+      "expected_source_ids": [
+        "intro"
+      ],
+      "retrieved_source_ids": [
+        "intro",
+        "proj_rag",
+        "education",
+        "exp_b"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "recall_at_5": 1.0,
+      "mrr": 1.0
+    },
+    {
       "question": "你在第一家公司负责什么系统？",
       "expected_source_ids": [
         "exp_a"
       ],
       "retrieved_source_ids": [
-        "proj_rag",
+        "exp_b",
         "exp_a",
-        "proj_realtime"
+        "education",
+        "proj_realtime",
+        "awards"
       ],
       "hit_at_1": false,
       "hit_at_3": true,
@@ -74,15 +78,16 @@
         "exp_a"
       ],
       "retrieved_source_ids": [
-        "oss",
-        "proj_rag",
         "exp_a",
-        "awards"
+        "oss",
+        "exp_b",
+        "proj_rag",
+        "intro"
       ],
-      "hit_at_1": false,
+      "hit_at_1": true,
       "hit_at_3": true,
       "recall_at_5": 1.0,
-      "mrr": 0.3333333333333333
+      "mrr": 1.0
     },
     {
       "question": "你处理过高并发请求吗？",
@@ -90,14 +95,15 @@
         "exp_a"
       ],
       "retrieved_source_ids": [
-        "proj_realtime",
+        "exp_a",
         "proj_rag",
-        "exp_a"
+        "oss",
+        "exp_b"
       ],
-      "hit_at_1": false,
+      "hit_at_1": true,
       "hit_at_3": true,
       "recall_at_5": 1.0,
-      "mrr": 0.3333333333333333
+      "mrr": 1.0
     },
     {
       "question": "你在创业公司做全栈吗？",
@@ -106,8 +112,10 @@
       ],
       "retrieved_source_ids": [
         "exp_b",
+        "intro",
+        "proj_ecom",
         "proj_rag",
-        "education"
+        "exp_a"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -120,16 +128,15 @@
         "exp_b"
       ],
       "retrieved_source_ids": [
-        "proj_rag",
         "exp_b",
-        "proj_realtime",
-        "intro",
+        "proj_rag",
+        "awards",
         "oss"
       ],
-      "hit_at_1": false,
+      "hit_at_1": true,
       "hit_at_3": true,
       "recall_at_5": 1.0,
-      "mrr": 0.5
+      "mrr": 1.0
     },
     {
       "question": "你用 Docker 和 Kubernetes 吗？",
@@ -137,14 +144,16 @@
         "exp_b"
       ],
       "retrieved_source_ids": [
+        "proj_rag",
         "skills",
-        "exp_b",
-        "proj_rag"
+        "intro",
+        "exp_a",
+        "exp_b"
       ],
       "hit_at_1": false,
-      "hit_at_3": true,
+      "hit_at_3": false,
       "recall_at_5": 1.0,
-      "mrr": 0.5
+      "mrr": 0.2
     },
     {
       "question": "RAG 项目用什么框架编排？",
@@ -152,14 +161,14 @@
         "proj_rag"
       ],
       "retrieved_source_ids": [
-        "proj_rag",
-        "proj_realtime",
-        "exp_a"
+        "intro",
+        "skills",
+        "proj_rag"
       ],
-      "hit_at_1": true,
+      "hit_at_1": false,
       "hit_at_3": true,
       "recall_at_5": 1.0,
-      "mrr": 1.0
+      "mrr": 0.3333333333333333
     },
     {
       "question": "RAG 项目检索用 pgvector 吗？",
@@ -168,9 +177,7 @@
       ],
       "retrieved_source_ids": [
         "proj_rag",
-        "awards",
-        "skills",
-        "proj_realtime"
+        "intro"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -184,9 +191,7 @@
       ],
       "retrieved_source_ids": [
         "proj_rag",
-        "education",
-        "proj_realtime",
-        "awards"
+        "intro"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -200,7 +205,8 @@
       ],
       "retrieved_source_ids": [
         "proj_rag",
-        "proj_realtime"
+        "proj_realtime",
+        "proj_ecom"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -213,13 +219,12 @@
         "proj_realtime"
       ],
       "retrieved_source_ids": [
-        "proj_rag",
         "proj_realtime"
       ],
-      "hit_at_1": false,
+      "hit_at_1": true,
       "hit_at_3": true,
       "recall_at_5": 1.0,
-      "mrr": 0.5
+      "mrr": 1.0
     },
     {
       "question": "实时项目用什么做计算引擎？",
@@ -228,9 +233,9 @@
       ],
       "retrieved_source_ids": [
         "proj_realtime",
-        "proj_rag",
-        "education",
-        "awards"
+        "exp_a",
+        "intro",
+        "oss"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -243,16 +248,13 @@
         "proj_realtime"
       ],
       "retrieved_source_ids": [
-        "exp_a",
-        "proj_rag",
-        "exp_b",
         "proj_realtime",
-        "skills"
+        "proj_rag"
       ],
-      "hit_at_1": false,
-      "hit_at_3": false,
+      "hit_at_1": true,
+      "hit_at_3": true,
       "recall_at_5": 1.0,
-      "mrr": 0.25
+      "mrr": 1.0
     },
     {
       "question": "实时管道怎么保证稳定性？",
@@ -260,14 +262,12 @@
         "proj_realtime"
       ],
       "retrieved_source_ids": [
-        "proj_rag",
-        "awards",
-        "exp_a"
+        "proj_realtime"
       ],
-      "hit_at_1": false,
-      "hit_at_3": false,
-      "recall_at_5": 0.0,
-      "mrr": 0.0
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "recall_at_5": 1.0,
+      "mrr": 1.0
     },
     {
       "question": "电商项目你负责订单还是库存？",
@@ -276,10 +276,8 @@
       ],
       "retrieved_source_ids": [
         "proj_ecom",
-        "oss",
         "proj_realtime",
-        "exp_a",
-        "awards"
+        "exp_b"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -293,9 +291,7 @@
       ],
       "retrieved_source_ids": [
         "proj_ecom",
-        "exp_b",
         "proj_realtime",
-        "exp_a",
         "proj_rag"
       ],
       "hit_at_1": true,
@@ -310,10 +306,7 @@
       ],
       "retrieved_source_ids": [
         "proj_ecom",
-        "proj_rag",
-        "proj_realtime",
-        "skills",
-        "education"
+        "proj_realtime"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -326,60 +319,11 @@
         "skills"
       ],
       "retrieved_source_ids": [
-        "proj_realtime",
-        "proj_rag",
-        "exp_a"
-      ],
-      "hit_at_1": false,
-      "hit_at_3": false,
-      "recall_at_5": 0.0,
-      "mrr": 0.0
-    },
-    {
-      "question": "你熟悉向量数据库吗？",
-      "expected_source_ids": [
-        "skills"
-      ],
-      "retrieved_source_ids": [
+        "skills",
         "intro",
-        "skills",
-        "proj_realtime",
-        "oss",
-        "education"
-      ],
-      "hit_at_1": false,
-      "hit_at_3": true,
-      "recall_at_5": 1.0,
-      "mrr": 0.5
-    },
-    {
-      "question": "你熟悉 LangGraph 吗？",
-      "expected_source_ids": [
-        "skills"
-      ],
-      "retrieved_source_ids": [
-        "proj_rag",
-        "skills",
-        "oss",
-        "intro",
-        "exp_a"
-      ],
-      "hit_at_1": false,
-      "hit_at_3": true,
-      "recall_at_5": 1.0,
-      "mrr": 0.5
-    },
-    {
-      "question": "你熟悉 Kubernetes 吗？",
-      "expected_source_ids": [
-        "skills"
-      ],
-      "retrieved_source_ids": [
-        "skills",
+        "education",
         "exp_b",
-        "oss",
-        "proj_rag",
-        "proj_realtime"
+        "oss"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -387,14 +331,30 @@
       "mrr": 1.0
     },
     {
-      "question": "你是什么专业毕业的？",
+      "question": "你熟悉向量数据库吗？",
       "expected_source_ids": [
-        "education"
+        "skills"
       ],
       "retrieved_source_ids": [
         "proj_rag",
-        "oss",
         "intro",
+        "oss",
+        "exp_a",
+        "proj_realtime"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "recall_at_5": 0.0,
+      "mrr": 0.0
+    },
+    {
+      "question": "你熟悉 LangGraph 吗？",
+      "expected_source_ids": [
+        "skills"
+      ],
+      "retrieved_source_ids": [
+        "intro",
+        "proj_rag",
         "exp_a"
       ],
       "hit_at_1": false,
@@ -403,19 +363,53 @@
       "mrr": 0.0
     },
     {
+      "question": "你熟悉 Kubernetes 吗？",
+      "expected_source_ids": [
+        "skills"
+      ],
+      "retrieved_source_ids": [
+        "intro",
+        "proj_rag",
+        "exp_a"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "recall_at_5": 0.0,
+      "mrr": 0.0
+    },
+    {
+      "question": "你是什么专业毕业的？",
+      "expected_source_ids": [
+        "education"
+      ],
+      "retrieved_source_ids": [
+        "education",
+        "awards",
+        "proj_rag",
+        "intro",
+        "exp_b"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "recall_at_5": 1.0,
+      "mrr": 1.0
+    },
+    {
       "question": "你的最高学历是什么？",
       "expected_source_ids": [
         "education"
       ],
       "retrieved_source_ids": [
-        "proj_realtime",
         "education",
-        "proj_rag"
+        "proj_rag",
+        "awards",
+        "exp_a",
+        "intro"
       ],
-      "hit_at_1": false,
+      "hit_at_1": true,
       "hit_at_3": true,
       "recall_at_5": 1.0,
-      "mrr": 0.5
+      "mrr": 1.0
     },
     {
       "question": "你拿过什么奖？",
@@ -425,8 +419,7 @@
       "retrieved_source_ids": [
         "awards",
         "proj_rag",
-        "skills",
-        "proj_realtime"
+        "education"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -439,15 +432,15 @@
         "awards"
       ],
       "retrieved_source_ids": [
-        "proj_realtime",
-        "proj_rag",
         "awards",
+        "proj_rag",
+        "education",
         "oss"
       ],
-      "hit_at_1": false,
+      "hit_at_1": true,
       "hit_at_3": true,
       "recall_at_5": 1.0,
-      "mrr": 0.3333333333333333
+      "mrr": 1.0
     },
     {
       "question": "你有开源项目吗？",
@@ -455,16 +448,16 @@
         "oss"
       ],
       "retrieved_source_ids": [
-        "education",
-        "proj_realtime",
-        "proj_rag",
         "oss",
-        "intro"
+        "intro",
+        "exp_b",
+        "proj_rag",
+        "awards"
       ],
-      "hit_at_1": false,
-      "hit_at_3": false,
+      "hit_at_1": true,
+      "hit_at_3": true,
       "recall_at_5": 1.0,
-      "mrr": 0.25
+      "mrr": 1.0
     },
     {
       "question": "你写技术博客吗？",
@@ -474,9 +467,9 @@
       "retrieved_source_ids": [
         "oss",
         "intro",
-        "proj_realtime",
-        "education",
-        "skills"
+        "proj_rag",
+        "exp_b",
+        "education"
       ],
       "hit_at_1": true,
       "hit_at_3": true,

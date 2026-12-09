@@ -9,6 +9,7 @@ flowchart LR
     Browser[浏览器] --> Frontend[frontend: Next.js 16]
     Frontend -->|POST /api/ask| Backend[backend: FastAPI + LangGraph]
     Backend --> DB[(PostgreSQL + pgvector)]
+    Backend --> Embedding[embedding: BGE TEI]
     Backend --> LLM[DeepSeek / OpenAI-compatible API]
     Backend --> Langfuse[Langfuse]
 ```
@@ -65,7 +66,10 @@ docker compose up --build -d
 docker compose ps
 ```
 
-三个服务都应为 running，`postgres` 和 `backend` 应为 healthy。首次构建会下载镜像并安装依赖，需要几分钟。
+四个服务都应为 running，`postgres`、`embedding` 和 `backend` 应为 healthy。首次构建会下载镜像并安装依赖，需要几分钟。
+
+首次启动 `embedding` 服务时还会下载 `BAAI/bge-small-zh-v1.5` 模型权重。模型缓存保存在
+`hf_cache` 卷中，后续启动不需要重复下载。
 
 ### 5. 导入索引
 
@@ -88,6 +92,19 @@ curl http://localhost:8000/health
 ```
 
 浏览器打开 http://localhost:3000，输入问题即可。
+
+多轮会话接口：
+
+```text
+POST /api/conversations
+GET  /api/conversations
+GET  /api/conversations/{conversation_id}/messages
+POST /api/conversations/{conversation_id}/ask
+POST /api/conversations/{conversation_id}/ask/stream
+```
+
+匿名访客通过 HttpOnly Cookie 识别。需要在其他浏览器恢复同一访客时，可传
+`X-Visitor-Token` 请求头。
 
 ### 停止
 
@@ -173,30 +190,25 @@ cloudflared tunnel run portfolio-agent
 
 ## 接入真实模型
 
-后端通过 OpenAI-compatible 接口调用 LLM 和 embedding；未配置 key 时自动回退到 mock，方便本地跑通。在 `.env` 中填入：
+后端通过 OpenAI-compatible 接口调用 LLM；未配置 key 时自动回退到 Mock，方便本地跑通：
 
 ```bash
 LLM_BASE_URL=https://api.openai.com/v1
 LLM_API_KEY=sk-...
 LLM_MODEL=gpt-4o-mini
 LLM_MAX_TOKENS=1024
-EMBEDDING_BASE_URL=https://api.openai.com/v1
-EMBEDDING_API_KEY=sk-...
-EMBEDDING_MODEL=text-embedding-3-small
 ```
 
-也可以换成 DashScope、智谱、DeepSeek 或本地 Ollama 等兼容接口，只要 `*_BASE_URL` 和模型名对应即可。
+也可以换成 DashScope、智谱、DeepSeek 或本地 Ollama 等兼容接口，只要 `LLM_BASE_URL`
+和模型名对应即可。
 
-DeepSeek 目前只有对话模型、没有 embedding 接口。只填 `LLM_*` 时，后端会自动使用本地词法 embedding（256 维），不需要第二个 key；如果想要更好的语义检索，再补 `EMBEDDING_*`。DeepSeek 示例：
+Embedding 默认由独立的 `embedding` 服务提供，业务后端通过 TEI `/embed` 接口调用 BGE。
 
 ```bash
-LLM_BASE_URL=https://api.deepseek.com
-LLM_API_KEY=sk-...
-LLM_MODEL=deepseek-flash
-LLM_MAX_TOKENS=1024
-EMBEDDING_BASE_URL=
-EMBEDDING_API_KEY=
-EMBEDDING_MODEL=
+EMBEDDING_PROVIDER=bge
+EMBEDDING_MODEL=BAAI/bge-small-zh-v1.5
+EMBEDDING_DIM=512
+EMBEDDING_BASE_URL=http://localhost:8080
 ```
 
 更换 embedding 模型后需要重新导入索引，让新的向量维度生效：
@@ -251,6 +263,13 @@ docker compose run --rm backend python -m scripts.seed
 
 LangGraph、Langfuse SDK 以及 RAG 生态都以 Python 为一等公民，模型编排、向量检索和可观测性都在同一语言里，后端与评测也共享依赖。FastAPI 的异步模型正好匹配检索加生成这种 I/O 密集链路。用 Node 会额外维护一套 AI 工具链，跨语言切换成本更高。
 
+### 为什么使用 BGE
+
+生产检索默认使用 `BAAI/bge-small-zh-v1.5`，输出 512 维归一化向量。该模型适合当前作品集
+规模和 CPU 部署，启动快于 large 版本。需要更高召回质量时，可将 `EMBEDDING_MODEL` 切换为
+large 版本并同步修改 `EMBEDDING_DIM`。查询侧使用 BGE 推荐的中文检索指令，文档侧不加指令，
+以保证 query/document 向量空间一致。
+
 ## 目录
 
 - `backend/`：Python 3.12 + FastAPI + LangGraph + PostgreSQL/pgvector。
@@ -266,16 +285,17 @@ LangGraph、Langfuse SDK 以及 RAG 生态都以 Python 为一等公民，模型
 
 | 指标 | fixed | semantic |
 | --- | --- | --- |
-| Hit@1 | 0.5333 | 0.4333 |
-| Hit@3 | 0.8667 | 0.8000 |
-| Recall@5 | 0.9333 | 0.8667 |
-| MRR | 0.6983 | 0.6111 |
+| Hit@1 | 0.6667 | 0.7333 |
+| Hit@3 | 0.8000 | 0.8333 |
+| Recall@5 | 0.9667 | 0.9000 |
+| MRR | 0.7678 | 0.7856 |
 
-当前语料与词法 embedding 下，`fixed`（约 512 token）优于 `semantic`。详见 `eval/report_chunking.md`。
+当前语料与 BGE-small 下，`semantic` 的首选命中与 MRR 更高，`fixed` 的 Recall@5 更高。
+详见 `eval/report_chunking.md`。
 
 ### 忠实度
 
-随机抽取 10 条，平均忠实度 0.2883，其中 9 条 `not_faithful`、1 条 `partial`。当前 LLM 为 mock，尚未真正引用上下文。详见 `eval/report_faithfulness.md`。
+随机抽取 10 条，平均忠实度 0.2184，均为 `not_faithful`。当前 LLM 为 mock，尚未真正引用上下文。详见 `eval/report_faithfulness.md`。
 
 ## 工程化
 

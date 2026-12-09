@@ -3,8 +3,9 @@ import re
 from pathlib import Path
 
 from app.config import get_settings
-from app.db import ensure_schema, insert_documents
+from app.db import insert_documents
 from app.embeddings import build_embedder
+from app.schema import migrate_schema
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_DIR = REPO_ROOT / "data"
@@ -57,8 +58,15 @@ def main() -> None:
                 }
             )
     dim = len(rows[0]["embedding"])
-    ensure_schema(settings.database_url, dim, recreate=True)
-    insert_documents(settings.database_url, rows)
+    migrate_schema(
+        settings.database_url,
+        embedding_dim=dim,
+        default_tenant_id=settings.default_tenant_id,
+        default_tenant_slug=settings.default_tenant_slug,
+        default_tenant_name=settings.default_tenant_name,
+        recreate_documents=True,
+    )
+    insert_documents(settings.database_url, settings.default_tenant_id, rows)
     print(f"Seeded {len(rows)} documents from {data_dir} (embedding_dim={dim})")
 
 

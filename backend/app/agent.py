@@ -52,6 +52,8 @@ def _bm25_scores(
 
 class AgentState(TypedDict, total=False):
     question: str
+    history: list[dict[str, Any]]
+    prompt: str
     retrieved: list[dict[str, Any]]
     answer: str
     sources: list[dict[str, Any]]
@@ -64,15 +66,24 @@ class Agent:
         self.llm = llm
         self.graph = self._build()
 
-    def _run(self, state: AgentState) -> dict[str, Any]:
+    def _retrieve_node(self, state: AgentState) -> dict[str, Any]:
         question = state["question"]
         docs = self._retrieve(question)
-        prompt = self._build_prompt(question, docs)
+        return {"retrieved": docs}
+
+    def _generate_node(self, state: AgentState) -> dict[str, Any]:
+        question = state["question"]
+        docs = state["retrieved"]
+        prompt = self._build_prompt(question, docs, state.get("history", []))
         answer = self.llm.invoke(prompt)
         sources = self._to_sources(docs)
-        return {"retrieved": docs, "answer": answer, "sources": sources}
+        return {"prompt": prompt, "answer": answer, "sources": sources}
 
-    def stream(self, question: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    def stream(
+        self,
+        question: str,
+        history: list[dict[str, Any]] | None = None,
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
         try:
             yield ("step", {"step": "embedding", "message": "正在编码问题"})
             yield ("step", {"step": "retrieval", "message": "正在检索相关资料"})
@@ -80,7 +91,7 @@ class Agent:
             sources = self._to_sources(docs)
             yield ("sources", {"sources": sources})
             yield ("step", {"step": "generation", "message": "正在生成回答"})
-            prompt = self._build_prompt(question, docs)
+            prompt = self._build_prompt(question, docs, history or [])
             chunks: list[str] = []
             for token in self.llm.stream(prompt):
                 chunks.append(token)
@@ -91,7 +102,7 @@ class Agent:
             yield ("error", {"error": str(exc)})
 
     def _retrieve(self, question: str) -> list[dict[str, Any]]:
-        vector = self.embedder.embed(question)
+        vector = self.embedder.embed(question, is_query=True)
         candidates = self.repo.search(vector, top_k=30)
         bm25 = _bm25_scores(question, candidates)
         max_bm25 = max(bm25) or 1.0
@@ -103,9 +114,18 @@ class Agent:
         return [doc for doc, _ in ranked[:5]]
 
     @staticmethod
-    def _build_prompt(question: str, docs: list[dict[str, Any]]) -> str:
+    def _build_prompt(
+        question: str,
+        docs: list[dict[str, Any]],
+        history: list[dict[str, Any]],
+    ) -> str:
         contexts = "\n\n".join(f"[{index}] {doc['content']}" for index, doc in enumerate(docs, 1))
-        return f"Question: {question}\nContexts:\n{contexts}"
+        recent = history[-10:]
+        conversation = "\n".join(
+            f"{message['role'].title()}: {message['content']}" for message in recent
+        )
+        history_block = f"History:\n{conversation}\n\n" if conversation else ""
+        return f"{history_block}Question: {question}\nContexts:\n{contexts}"
 
     @staticmethod
     def _to_sources(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -128,13 +148,19 @@ class Agent:
 
     def _build(self) -> Any:
         graph = StateGraph(AgentState)
-        graph.add_node("agent", self._run)
-        graph.add_edge(START, "agent")
-        graph.add_edge("agent", END)
+        graph.add_node("retrieve", self._retrieve_node)
+        graph.add_node("generate", self._generate_node)
+        graph.add_edge(START, "retrieve")
+        graph.add_edge("retrieve", "generate")
+        graph.add_edge("generate", END)
         return graph.compile()
 
-    def invoke(self, question: str) -> dict[str, Any]:
-        return self.graph.invoke({"question": question})
+    def invoke(
+        self,
+        question: str,
+        history: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        return self.graph.invoke({"question": question, "history": history or []})
 
     def node_names(self) -> list[str]:
         graph = self.graph.get_graph()

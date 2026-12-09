@@ -1,11 +1,11 @@
 import os
 import sys
+from chunk import chunk_fixed, chunk_semantic, chunk_whole
 from pathlib import Path
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from chunk import chunk_fixed, chunk_semantic, chunk_whole
 from embed import DIM, embed
 
 DATABASE_URL = os.environ.get(

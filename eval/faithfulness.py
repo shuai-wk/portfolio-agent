@@ -7,8 +7,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app.db import PgVectorRepo  # noqa: E402
-from app.llm import LangfuseLLM, MockLLM  # noqa: E402
+from app.db import PgVectorRepo
+from app.llm import LangfuseLLM, MockLLM
 
 from embed import embed
 
@@ -69,7 +69,7 @@ def main() -> None:
     items: list[dict] = []
     for item in sampled:
         question = item["question"]
-        rows = repo.search(embed(question), top_k=TOP_K)
+        rows = repo.search(embed(question, is_query=True), top_k=TOP_K)
         answer = llm.invoke(build_prompt(question, rows))
         score = faithfulness_score(answer, rows)
         items.append(
