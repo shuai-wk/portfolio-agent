@@ -5,6 +5,14 @@ def test_node_names(fake_agent) -> None:
     assert fake_agent.node_names() == ["retrieve", "generate"]
 
 
+def test_empty_document_search_keeps_visitor_context_separate(fake_agent, fake_repo) -> None:
+    fake_repo.docs = []
+    result = fake_agent.invoke("项目有哪些？", recall=lambda _: ["回答风格：简洁"])
+    assert result["sources"] == []
+    assert "回答风格：简洁" in result["prompt"]
+    assert "回答风格" not in fake_agent.invoke("项目有哪些？")["prompt"]
+
+
 def test_invoke_returns_answer_and_sources(fake_agent, fake_tracer) -> None:
     result = fake_agent.invoke("你的技术栈是什么？")
 

@@ -33,8 +33,10 @@ def build_agent(settings: Settings) -> Agent:
         settings.database_url,
         tenant_id=settings.default_tenant_id,
     )
-    llm = LangfuseLLM(build_llm(settings), build_langfuse(settings))
-    return Agent(embedder=embedder, repo=repo, llm=llm)
+    tracer = build_langfuse(settings)
+    llm = LangfuseLLM(build_llm(settings), tracer)
+    extractor = LangfuseLLM(build_llm(settings, for_memory=True), tracer, for_memory=True)
+    return Agent(embedder=embedder, repo=repo, llm=llm, memory_llm=extractor)
 
 
 _agent: Agent | None = None

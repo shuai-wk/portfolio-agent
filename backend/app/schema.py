@@ -4,7 +4,7 @@ import psycopg
 
 from .tenancy import DEFAULT_TENANT_ID, DEFAULT_TENANT_NAME, DEFAULT_TENANT_SLUG
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def build_schema_statements(
@@ -141,11 +141,10 @@ def build_schema_statements(
             created_at timestamptz NOT NULL DEFAULT now(),
             updated_at timestamptz NOT NULL DEFAULT now(),
             UNIQUE (id, tenant_id),
-            UNIQUE (tenant_id, visitor_id, dedupe_key),
             FOREIGN KEY (visitor_id, tenant_id)
                 REFERENCES visitors(id, tenant_id) ON DELETE CASCADE,
             FOREIGN KEY (conversation_id, tenant_id)
-                REFERENCES conversations(id, tenant_id) ON DELETE CASCADE,
+                REFERENCES conversations(id, tenant_id) ON DELETE SET NULL (conversation_id),
             FOREIGN KEY (source_message_id, tenant_id)
                 REFERENCES messages(id, tenant_id)
                 ON DELETE SET NULL (source_message_id),
@@ -259,6 +258,27 @@ def build_schema_statements(
             "ON memories (tenant_id, visitor_id, status, updated_at DESC)",
             "CREATE INDEX IF NOT EXISTS memories_tenant_expiry_idx "
             "ON memories (tenant_id, expires_at)",
+            # Historical versions retain their field key. Only the current one is unique.
+            "ALTER TABLE memories DROP CONSTRAINT IF EXISTS "
+            "memories_tenant_id_visitor_id_dedupe_key_key",
+            "CREATE UNIQUE INDEX IF NOT EXISTS memories_active_key_idx "
+            "ON memories (tenant_id, visitor_id, dedupe_key) WHERE status = 'active'",
+            """
+            DO $$
+            BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conrelid = 'memories'::regclass AND confdeltype = 'c'
+                      AND conname = 'memories_conversation_id_tenant_id_fkey'
+                ) THEN
+                    ALTER TABLE memories DROP CONSTRAINT memories_conversation_id_tenant_id_fkey,
+                        ADD FOREIGN KEY (conversation_id, tenant_id)
+                        REFERENCES conversations(id, tenant_id)
+                        ON DELETE SET NULL (conversation_id);
+                END IF;
+            END
+            $$;
+            """,
             "CREATE INDEX IF NOT EXISTS memories_embedding_idx "
             "ON memories USING hnsw (embedding vector_cosine_ops)",
             "CREATE INDEX IF NOT EXISTS context_traces_tenant_conversation_idx "

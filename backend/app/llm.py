@@ -6,6 +6,8 @@ from openai import OpenAI
 
 from .config import Settings
 
+VISITOR_CONTEXT = "Visitor context:\n"
+
 
 class LLM(Protocol):
     def invoke(self, prompt: str) -> str: ...
@@ -19,11 +21,7 @@ class Tracer(Protocol):
 class MockLLM:
     def _answer(self, prompt: str) -> str:
         question_line = next(
-            (
-                line
-                for line in prompt.splitlines()
-                if line.startswith("Question:")
-            ),
+            (line for line in prompt.splitlines() if line.startswith("Question:")),
             "Question:",
         )
         question = question_line.removeprefix("Question:").strip()
@@ -39,8 +37,19 @@ class MockLLM:
 
 
 class OpenAICompatibleLLM:
-    def __init__(self, base_url: str, api_key: str, model: str, max_tokens: int = 1024) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        max_tokens: int = 1024,
+        *,
+        for_memory: bool = False,
+    ) -> None:
         self.client = OpenAI(base_url=base_url, api_key=api_key)
+        if for_memory:
+            # Extraction runs before SSE done, so do not wait for SDK retries.
+            self.client = self.client.with_options(timeout=12.0, max_retries=0)
         self.model = model
         self.max_tokens = max_tokens
 
@@ -66,17 +75,26 @@ class OpenAICompatibleLLM:
 
 
 class LangfuseLLM:
-    def __init__(self, llm: LLM, tracer: Tracer | None = None) -> None:
+    def __init__(self, llm: LLM, tracer: Tracer | None = None, *, for_memory: bool = False) -> None:
         self.llm = llm
         self.tracer = tracer
+        self.for_memory = for_memory
+
+    def _trace_input(self, prompt: str) -> dict[str, str | int]:
+        if self.for_memory or prompt.startswith(VISITOR_CONTEXT):
+            return {"length": len(prompt)}
+        return {"prompt": prompt}
 
     def invoke(self, prompt: str) -> str:
         if self.tracer is None:
             return self.llm.invoke(prompt)
-        generation = self.tracer.start_generation(name="llm", input={"prompt": prompt})
+        generation = self.tracer.start_generation(
+            name="memory.extract" if self.for_memory else "llm",
+            input=self._trace_input(prompt),
+        )
         try:
             output = self.llm.invoke(prompt)
-            generation.update(output=output)
+            generation.update(output={"length": len(output)} if self.for_memory else output)
             generation.end()
             return output
         except Exception:
@@ -87,7 +105,7 @@ class LangfuseLLM:
         if self.tracer is None:
             yield from self.llm.stream(prompt)
             return
-        generation = self.tracer.start_generation(name="llm", input={"prompt": prompt})
+        generation = self.tracer.start_generation(name="llm", input=self._trace_input(prompt))
         chunks: list[str] = []
         try:
             for token in self.llm.stream(prompt):
@@ -112,13 +130,13 @@ def build_langfuse(settings: Settings) -> Langfuse | None:
     return Langfuse(**kwargs)
 
 
-def build_llm(settings: Settings) -> LLM:
+def build_llm(settings: Settings, *, for_memory: bool = False) -> LLM:
     if settings.llm_api_key and settings.llm_model:
         return OpenAICompatibleLLM(
             settings.llm_base_url,
             settings.llm_api_key,
             settings.llm_model,
             settings.llm_max_tokens,
+            for_memory=for_memory,
         )
     return MockLLM()
-

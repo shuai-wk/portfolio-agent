@@ -1,5 +1,7 @@
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -7,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.dependencies import get_tenant_store, get_visitor
 from app.main import app, get_agent
+from app.memory import EXTRACTION_PROMPT, MemoryFact
 
 TENANT_ID = UUID("00000000-0000-0000-0000-000000000001")
 VISITOR_ID = UUID("10000000-0000-0000-0000-000000000001")
@@ -16,6 +19,18 @@ class FakeTenantStore:
     def __init__(self) -> None:
         self.conversations: dict[UUID, dict[str, Any]] = {}
         self.messages: dict[UUID, list[dict[str, Any]]] = {}
+        self.memories: dict[UUID, dict[str, MemoryFact]] = {}
+        self.source_ids: list[UUID] = []
+
+    def save_memories(
+        self, visitor_id: UUID, message_id: UUID, facts: list[tuple[MemoryFact, list[float]]]
+    ) -> None:
+        self.source_ids.append(message_id)
+        for fact, _ in facts:
+            self.memories.setdefault(visitor_id, {})[fact.key] = fact
+
+    def recall_memories(self, visitor_id: UUID, vector: list[float]) -> list[str]:
+        return [fact.content for fact in self.memories.get(visitor_id, {}).values()]
 
     def create_conversation(self, visitor_id: UUID, *, title: str) -> dict:
         now = datetime.now(UTC)
@@ -126,9 +141,7 @@ def test_conversation_ask_persists_history(conversation_client) -> None:
 
     assert first.status_code == 200
     assert second.status_code == 200
-    messages = conversation_client.get(
-        f"/api/conversations/{conversation_id}/messages"
-    ).json()
+    messages = conversation_client.get(f"/api/conversations/{conversation_id}/messages").json()
     assert [message["role"] for message in messages] == [
         "user",
         "assistant",
@@ -147,9 +160,7 @@ def test_conversation_stream_persists_messages(conversation_client) -> None:
 
     assert response.status_code == 200
     assert "event: done" in response.text
-    messages = conversation_client.get(
-        f"/api/conversations/{conversation_id}/messages"
-    ).json()
+    messages = conversation_client.get(f"/api/conversations/{conversation_id}/messages").json()
     assert [(message["role"], message["content"]) for message in messages] == [
         ("user", "流式问题"),
         ("assistant", "mock answer"),
@@ -163,3 +174,79 @@ def test_missing_conversation_returns_404(conversation_client) -> None:
     )
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("write_path", "read_path"), [("ask", "ask/stream"), ("ask/stream", "ask")]
+)
+def test_memory_crosses_sessions_without_entering_sources(
+    conversation_client, fake_agent, fake_store, fake_tracer, write_path, read_path
+) -> None:
+    prompts = fake_agent.llm.llm.calls
+
+    def respond(prompt: str) -> str:
+        if not prompt.startswith(EXTRACTION_PROMPT):
+            prompts.append(prompt)
+            return "mock answer"
+        question = json.loads(prompt.removeprefix(EXTRACTION_PROMPT))
+        if question == "我偏好简洁":
+            return json.dumps(
+                {
+                    "memories": [
+                        {"key": "style", "value": "简洁", "confidence": 0.9, "importance": 0.7}
+                    ]
+                }
+            )
+        return '{"memories":[]}'
+
+    fake_agent.llm.llm.invoke = respond
+    first = create_conversation(conversation_client)
+    second = create_conversation(conversation_client)
+    response = conversation_client.post(
+        f"/api/conversations/{first}/{write_path}", json={"question": "我偏好简洁"}
+    )
+    assert response.status_code == 200
+    assert fake_store.source_ids == [fake_store.messages[UUID(first)][0]["id"]]
+    response = conversation_client.post(
+        f"/api/conversations/{second}/{read_path}", json={"question": "项目有哪些？"}
+    )
+    assert response.status_code == 200
+    assert "简洁" not in response.text
+    prompt = prompts[-1]
+    assert fake_tracer.generations[-2].input == {"length": len(prompt)}
+    assert "回答风格：简洁" in prompt and "History:" not in prompt
+    assert fake_agent.embedder.calls == ["我偏好简洁", "回答风格：简洁", "项目有哪些？"]
+    assert "简洁" not in conversation_client.get(f"/api/conversations/{second}/messages").text
+    app.dependency_overrides[get_visitor] = lambda: {"id": uuid4()}
+    assert (
+        conversation_client.post(
+            f"/api/conversations/{second}/ask", json={"question": "项目有哪些？"}
+        ).status_code
+        == 404
+    )
+
+
+def test_memory_failures_do_not_break_answer(conversation_client, fake_agent, fake_store) -> None:
+    session = create_conversation(conversation_client)
+    fake_store.recall_memories = Mock(side_effect=RuntimeError("offline"))
+    fake_agent.llm.llm.invoke = Mock(side_effect=TimeoutError())
+    response = conversation_client.post(
+        f"/api/conversations/{session}/ask/stream", json={"question": "失败测试"}
+    )
+    assert "event: done" in response.text
+    assert "offline" not in response.text
+    assert not fake_store.source_ids
+
+
+def test_interrupted_answer_does_not_extract_memory(
+    conversation_client, fake_agent, fake_store
+) -> None:
+    session = create_conversation(conversation_client)
+    fake_agent.llm.llm.stream = Mock(side_effect=RuntimeError("unavailable"))
+    extract = fake_agent.llm.llm.invoke = Mock()
+    response = conversation_client.post(
+        f"/api/conversations/{session}/ask/stream", json={"question": "失败测试"}
+    )
+    assert "event: error" in response.text
+    extract.assert_not_called()
+    assert not fake_store.source_ids

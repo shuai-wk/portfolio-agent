@@ -1,15 +1,20 @@
 from collections.abc import Iterator
+from functools import partial
 from typing import Any
 from uuid import UUID
 
 from .agent import Agent
+from .memory import MemoryService
 from .tenant_store import TenantStore
 
 
 class ConversationService:
-    def __init__(self, agent: Agent, store: TenantStore) -> None:
+    def __init__(
+        self, agent: Agent, store: TenantStore, memory: MemoryService | None = None
+    ) -> None:
         self.agent = agent
         self.store = store
+        self.memory = memory or MemoryService(agent.memory_llm, agent.embedder, store)
 
     def create_conversation(
         self,
@@ -47,7 +52,9 @@ class ConversationService:
             content=question,
             client_message_id=client_message_id,
         )
-        result = self.agent.invoke(question, history=history)
+        result = self.agent.invoke(
+            question, history=history, recall=partial(self.memory.recall, visitor_id)
+        )
         assistant_message = self.store.append_message(
             conversation_id,
             visitor_id,
@@ -58,6 +65,7 @@ class ConversationService:
             ),
             metadata={"sources": result["sources"]},
         )
+        self.memory.remember(visitor_id, user_message["id"], user_message["content"])
         return {
             "conversation_id": conversation_id,
             "user_message_id": user_message["id"],
@@ -86,7 +94,9 @@ class ConversationService:
 
         def events() -> Iterator[tuple[str, dict[str, Any]]]:
             sources: list[dict[str, Any]] = []
-            for event, data in self.agent.stream(question, history=history):
+            for event, data in self.agent.stream(
+                question, history=history, recall=partial(self.memory.recall, visitor_id)
+            ):
                 if event == "sources":
                     sources = data.get("sources", [])
                 if event == "done":
@@ -102,6 +112,7 @@ class ConversationService:
                         ),
                         metadata={"sources": sources},
                     )
+                    self.memory.remember(visitor_id, user_message["id"], user_message["content"])
                     data = {
                         **data,
                         "conversation_id": str(conversation_id),
