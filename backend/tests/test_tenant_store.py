@@ -1,5 +1,7 @@
-from uuid import UUID
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
+from app.memory import MemoryFact
 from app.tenant_store import TenantStore
 
 
@@ -79,3 +81,28 @@ def test_memory_delete_is_tenant_scoped_and_audited() -> None:
     assert all(store.tenant_id in params for _, params in cursor.executed)
     assert "admin_audit_logs" in cursor.executed[-1][0]
     assert cursor.executed[-1][1][0] == store.tenant_id
+
+
+def test_admin_reset_blocks_older_extraction_jobs() -> None:
+    visitor = uuid4()
+    cursor = FakeCursor([{"id": visitor}])
+    store = make_store(cursor)
+    assert store.admin_change(visitor) == 0
+    assert any("memory_reset_at" in sql for sql, _ in cursor.executed)
+    assert cursor.executed[-1][1] == (store.tenant_id, "memory.reset", "visitor", str(visitor))
+    now = datetime.now(UTC)
+    cursor.rows.append({"created_at": now - timedelta(seconds=1), "reset_at": now})
+    cursor.executed.clear()
+    fact = MemoryFact(key="style", value="详细", confidence=1.0, importance=0.7)
+    store.save_memories(visitor, uuid4(), [(fact, [0.4])])
+    assert len(cursor.executed) == 1
+    assert "FOR UPDATE OF v" in cursor.executed[0][0]
+
+
+def test_admin_change_ignores_unavailable_visitor() -> None:
+    cursor = FakeCursor()
+    store = make_store(cursor)
+    visitor = uuid4()
+    assert store.admin_change(visitor, uuid4()) is None
+    assert len(cursor.executed) == 1
+    assert cursor.executed[0][1] == (store.tenant_id, visitor)

@@ -1,0 +1,42 @@
+services:
+  embedding:
+    ports: !reset []
+  eval-db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: benchmark
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d benchmark"]
+      interval: 3s
+      retries: 20
+
+  benchmark:
+    image: portfolio-agent-backend:latest
+    pull_policy: never
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@eval-db:5432/benchmark
+      EMBEDDING_BASE_URL: http://embedding:80
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-512}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+      LLM_MODEL: deepseek-flash
+      LLM_FALLBACK_MODEL: off
+      LLM_BASE_URL: ${LLM_BASE_URL}
+      LLM_API_KEY: ${LLM_API_KEY}
+      LLM_MAX_TOKENS: 256
+      PYTHONPATH: /app:/bench
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./eval:/bench
+    depends_on:
+      eval-db:
+        condition: service_healthy
+      embedding:
+        condition: service_healthy
+    command: ["sh", "-c", "python -m scripts.migrate && exec uvicorn app.main:app --host 127.0.0.1 --port 8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 4s
+      retries: 20

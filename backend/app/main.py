@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from .admin import router as admin_router
 from .agent import Agent
 from .cache import with_cache
 from .config import Settings, get_settings
@@ -28,6 +29,7 @@ from .schemas import (
 from .tenant_store import RequestConflict, TenantStore
 
 app = FastAPI(title="portfolio-agent backend")
+app.include_router(admin_router)
 
 
 @app.exception_handler(RequestConflict)

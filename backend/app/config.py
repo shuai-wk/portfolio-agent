@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     embedding_timeout_seconds: float = 30.0
     visitor_cookie_name: str = "portfolio_visitor"
     cookie_secure: bool = False
+    admin_password: str = Field(default="", repr=False)
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = Field(default="", repr=False)
     llm_model: str = ""

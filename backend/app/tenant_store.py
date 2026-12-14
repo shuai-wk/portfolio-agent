@@ -439,14 +439,16 @@ class TenantStore:
         with self._connection() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT t.*, m.metadata->'context'->'provider_usage' AS provider_usage
+                SELECT t.*, m.metadata->'context'->'provider_usage' AS provider_usage,
+                       m.metadata->'context'->'notices' AS notices
                 FROM context_traces t
                 JOIN conversations c ON c.tenant_id = t.tenant_id AND c.id = t.conversation_id
                     AND c.visitor_id = t.visitor_id
                 LEFT JOIN messages m ON m.tenant_id = c.tenant_id AND m.conversation_id = c.id
                     AND m.role = 'assistant' AND m.metadata->'context'->>'request_id' = t.request_id
+                JOIN visitors v ON v.id = t.visitor_id AND v.tenant_id = t.tenant_id
                 WHERE t.tenant_id = %s AND t.conversation_id = %s AND t.visitor_id = %s
-                    AND t.request_id = %s AND c.expires_at > now()
+                    AND t.request_id = %s AND c.expires_at > now() AND v.expires_at > now()
                 """,
                 (self.tenant_id, conversation_id, visitor_id, request_id),
             )
@@ -579,7 +581,9 @@ class TenantStore:
             # Serialize writes per visitor, including two concurrent first mentions.
             cur.execute(
                 """
-                SELECT m.conversation_id, m.created_at, m.content FROM messages m
+                SELECT m.conversation_id, m.created_at, m.content,
+                       (v.metadata->>'memory_reset_at')::timestamptz AS reset_at
+                FROM messages m
                 JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
                 JOIN visitors v ON v.tenant_id = c.tenant_id AND v.id = c.visitor_id
                 WHERE m.tenant_id = %s AND v.id = %s AND m.id = %s AND m.role = 'user'
@@ -591,6 +595,8 @@ class TenantStore:
             source = cur.fetchone()
             if not source:
                 raise LookupError("invalid memory source")
+            if source.get("reset_at") and source["created_at"] <= source["reset_at"]:
+                return
             self._expire_memories(cur, visitor_id)
             for fact, embedding in facts:
                 if fact.value not in source["content"]:
@@ -716,7 +722,7 @@ class TenantStore:
             cur.execute(
                 f"""
                 SELECT id, tenant_id, visitor_id, conversation_id, kind, content,
-                       structured_value, confidence, importance, status, valid_from,
+                       structured_value, dedupe_key, confidence, importance, status, valid_from,
                        expires_at, last_accessed_at, access_count, created_at, updated_at
                 FROM memories
                 WHERE tenant_id = %s AND visitor_id = %s {status_filter}
@@ -725,6 +731,138 @@ class TenantStore:
                 (self.tenant_id, visitor_id),
             )
             return cur.fetchall()
+
+    def admin_visitors(self) -> list[Row]:
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT v.id, v.last_seen_at, v.created_at,
+                    (SELECT count(*) FROM conversations c WHERE c.tenant_id = v.tenant_id
+                     AND c.visitor_id = v.id AND c.expires_at > now()) AS conversations
+                FROM visitors v WHERE tenant_id = %s AND expires_at > now()
+                ORDER BY last_seen_at DESC
+                """,
+                (self.tenant_id,),
+            )
+            return cur.fetchall()
+
+    def admin_overview(self, visitor_id: UUID) -> Row | None:
+        scope = (self.tenant_id, visitor_id)
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM visitors WHERE tenant_id = %s AND id = %s AND expires_at > now()",
+                scope,
+            )
+            if not cur.fetchone():
+                return None
+            self._expire_memories(cur, visitor_id)
+            cur.execute(
+                """
+                SELECT e.id, e.event_type, e.actor_type, e.created_at, m.dedupe_key, m.kind
+                FROM memory_events e
+                JOIN memories m ON m.id = e.memory_id AND m.tenant_id = e.tenant_id
+                WHERE e.tenant_id = %s AND m.visitor_id = %s
+                ORDER BY e.created_at DESC, e.id DESC LIMIT 100
+                """,
+                scope,
+            )
+            events = cur.fetchall()
+            cur.execute(
+                """
+                SELECT t.request_id, t.conversation_id, t.created_at, c.title,
+                       t.truncated, t.fallback_used, t.tokens_used, t.token_budget
+                FROM context_traces t
+                JOIN conversations c ON t.tenant_id = c.tenant_id AND t.conversation_id = c.id
+                    AND c.visitor_id = t.visitor_id
+                WHERE t.tenant_id = %s AND t.visitor_id = %s AND c.expires_at > now()
+                ORDER BY t.created_at DESC LIMIT 100
+                """,
+                scope,
+            )
+            return {"events": events, "traces": cur.fetchall()}
+
+    def admin_change(
+        self,
+        visitor_id: UUID,
+        memory_id: UUID | None = None,
+        fact: MemoryFact | None = None,
+        embedding: list[float] | None = None,
+    ) -> int | None:
+        """Lock in the same order as extraction. Audit the mutation in its transaction."""
+        scope = (self.tenant_id, visitor_id)
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM visitors WHERE tenant_id = %s AND id = %s "
+                "AND expires_at > now() FOR UPDATE",
+                scope,
+            )
+            if not cur.fetchone():
+                return None
+            self._expire_memories(cur, visitor_id)
+            if fact is not None:
+                if not memory_id or not embedding:
+                    raise ValueError("editing requires an id and embedding")
+                cur.execute(
+                    """
+                    UPDATE memories SET content = %s, structured_value = %s, embedding = %s::vector,
+                        valid_from = clock_timestamp(), updated_at = clock_timestamp()
+                    WHERE tenant_id = %s AND visitor_id = %s AND status = 'active'
+                        AND id = %s AND dedupe_key = %s RETURNING id
+                    """,
+                    (
+                        fact.content,
+                        Jsonb({"value": fact.value}),
+                        str(embedding),
+                        *scope,
+                        memory_id,
+                        fact.key,
+                    ),
+                )
+                action = "memory.edit"
+            else:
+                if memory_id is None:
+                    cur.execute(
+                        """
+                        UPDATE visitors SET metadata = metadata ||
+                            jsonb_build_object('memory_reset_at', clock_timestamp())
+                        WHERE tenant_id = %s AND id = %s
+                        """,
+                        scope,
+                    )
+                cur.execute(
+                    """
+                    UPDATE memories SET status = 'deleted', updated_at = clock_timestamp()
+                    WHERE tenant_id = %s AND visitor_id = %s AND status = 'active'
+                        AND (%s::uuid IS NULL OR id = %s) RETURNING id
+                    """,
+                    (*scope, memory_id, memory_id),
+                )
+                action = "memory.delete" if memory_id else "memory.reset"
+            rows = cur.fetchall()
+            if memory_id and not rows:
+                return 0
+            for row in rows:
+                cur.execute(
+                    """
+                    INSERT INTO memory_events
+                        (tenant_id, memory_id, event_type, actor_type, actor_id)
+                    VALUES (%s, %s, %s, 'admin', 'owner')
+                    """,
+                    (self.tenant_id, row["id"], "updated" if fact else "deleted"),
+                )
+            cur.execute(
+                """
+                INSERT INTO admin_audit_logs (tenant_id, actor_id, action, target_type, target_id)
+                VALUES (%s, 'owner', %s, %s, %s)
+                """,
+                (
+                    self.tenant_id,
+                    action,
+                    "memory" if memory_id else "visitor",
+                    str(memory_id or visitor_id),
+                ),
+            )
+            return len(rows)
 
     def soft_delete_memory(
         self,

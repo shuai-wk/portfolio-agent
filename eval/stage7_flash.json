@@ -1,0 +1,196 @@
+{
+  "started_utc": "2026-12-14T07:13:43.919580+00:00",
+  "documents": 10000,
+  "embedding": "BAAI/bge-small-zh-v1.5",
+  "pgvector": "0.8.7",
+  "model": "deepseek-flash",
+  "stream": [
+    {
+      "clients": 1,
+      "requests": 4,
+      "success": 4,
+      "errors": {},
+      "success_rps": 0.95,
+      "ms": {
+        "p50": 771.72,
+        "p95": 1773.82,
+        "p99": 1773.82
+      },
+      "ttft_ms": {
+        "p50": 759.8,
+        "p95": 1759.76,
+        "p99": 1759.76
+      },
+      "samples": [
+        {
+          "ttft_ms": 1759.76,
+          "chars": 9,
+          "ms": 1773.82
+        },
+        {
+          "ttft_ms": 743.89,
+          "chars": 10,
+          "ms": 750.03
+        },
+        {
+          "ttft_ms": 759.8,
+          "chars": 6,
+          "ms": 771.72
+        },
+        {
+          "ttft_ms": 881.81,
+          "chars": 4,
+          "ms": 892.62
+        }
+      ]
+    },
+    {
+      "clients": 4,
+      "requests": 8,
+      "success": 8,
+      "errors": {},
+      "success_rps": 3.07,
+      "ms": {
+        "p50": 1022.62,
+        "p95": 1578.53,
+        "p99": 1578.53
+      },
+      "ttft_ms": {
+        "p50": 1020.34,
+        "p95": 1550.97,
+        "p99": 1550.97
+      },
+      "samples": [
+        {
+          "ttft_ms": 757.2,
+          "chars": 9,
+          "ms": 768.82
+        },
+        {
+          "ttft_ms": 1020.34,
+          "chars": 8,
+          "ms": 1022.62
+        },
+        {
+          "ttft_ms": 1121.57,
+          "chars": 8,
+          "ms": 1123.56
+        },
+        {
+          "ttft_ms": 649.66,
+          "chars": 12,
+          "ms": 673.53
+        },
+        {
+          "ttft_ms": 1159.88,
+          "chars": 7,
+          "ms": 1164.52
+        },
+        {
+          "ttft_ms": 803.51,
+          "chars": 9,
+          "ms": 807.17
+        },
+        {
+          "ttft_ms": 1550.97,
+          "chars": 9,
+          "ms": 1578.53
+        },
+        {
+          "ttft_ms": 1246.31,
+          "chars": 7,
+          "ms": 1266.91
+        }
+      ]
+    }
+  ],
+  "memory": {
+    "exact_count": 9,
+    "cases": [
+      {
+        "input": "我的职业是后端工程师。",
+        "expected": {
+          "role": "后端工程师"
+        },
+        "actual": {
+          "role": "后端工程师"
+        },
+        "exact": true
+      },
+      {
+        "input": "我一直喜欢简洁的回答。",
+        "expected": {
+          "style": "简洁"
+        },
+        "actual": {
+          "style": "简洁"
+        },
+        "exact": true
+      },
+      {
+        "input": "今后请一直用中文回答。",
+        "expected": {
+          "language": "中文"
+        },
+        "actual": {
+          "language": "中文"
+        },
+        "exact": true
+      },
+      {
+        "input": "我长期关注向量检索。",
+        "expected": {
+          "focus": "向量检索"
+        },
+        "actual": {
+          "focus": "向量检索"
+        },
+        "exact": true
+      },
+      {
+        "input": "我在物流行业工作。",
+        "expected": {
+          "domain": "物流"
+        },
+        "actual": {
+          "domain": "物流行业"
+        },
+        "exact": false
+      },
+      {
+        "input": "我原来偏好详细，现在改成简洁。",
+        "expected": {
+          "style": "简洁"
+        },
+        "actual": {
+          "style": "简洁"
+        },
+        "exact": true
+      },
+      {
+        "input": "作者是产品经理吗？",
+        "expected": {},
+        "actual": {},
+        "exact": true
+      },
+      {
+        "input": "假如我是架构师，会关注什么？",
+        "expected": {},
+        "actual": {},
+        "exact": true
+      },
+      {
+        "input": "只在这一轮用英文回答。",
+        "expected": {},
+        "actual": {},
+        "exact": true
+      },
+      {
+        "input": "这段引文是“我是一名教师”。",
+        "expected": {},
+        "actual": {},
+        "exact": true
+      }
+    ]
+  }
+}
