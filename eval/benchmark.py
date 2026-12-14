@@ -188,7 +188,9 @@ def main() -> None:
         ]
     path = ROOT / ("stage7_flash.json" if args.live else "stage7_retrieval.json")
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    if any(r["errors"] for r in report["stream" if args.live else "retrieval"]):
+    if any(r["errors"] for r in report["stream" if args.live else "retrieval"]) or (
+        args.live and any("error" in case["actual"] for case in report["memory"]["cases"])
+    ):
         raise RuntimeError(f"Request failures recorded in {path.name}")
 
 

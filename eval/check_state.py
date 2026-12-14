@@ -1,4 +1,5 @@
 """Exercise actual tenant boundaries, out-of-order writes and outbox recovery."""
+
 import time
 from uuid import uuid4
 
@@ -20,8 +21,9 @@ def main() -> None:
     a, b = uuid4(), uuid4()
     with psycopg.connect(dsn) as db:
         for tenant in (a, b):
-            db.execute("INSERT INTO tenants (id, slug, name) VALUES (%s,%s,'QA')",
-                       (tenant, f"qa-{tenant}"))
+            db.execute(
+                "INSERT INTO tenants (id, slug, name) VALUES (%s,%s,'QA')", (tenant, f"qa-{tenant}")
+            )
     try:
         own, other = TenantStore(dsn, a), TenantStore(dsn, b)
         visitor = own.create_visitor()["id"]
@@ -50,8 +52,9 @@ def main() -> None:
         assert other.admin_change(visitor, memory["id"]) is None
         assert own.recall_memories(visitor, vector) == ["回答风格：详细"]
         print("Tenant boundaries and late conflict OK")
-        own.append_message(conversation, visitor, role="assistant", content="收到",
-                           job_source_id=message["id"])
+        own.append_message(
+            conversation, visitor, role="assistant", content="收到", job_source_id=message["id"]
+        )
         queue = JobQueue(dsn, a)
         assert JobQueue(dsn, b).claim() is None
         task = queue.claim()
@@ -66,9 +69,12 @@ def main() -> None:
         queue.finish(task, "StaleResult")
         queue.finish(retry)
         with psycopg.connect(dsn) as db:
-            assert db.execute(
-                "SELECT count(*) FROM background_jobs WHERE tenant_id=%s AND state='done'", (a,)
-            ).fetchone()[0] == 2
+            assert (
+                db.execute(
+                    "SELECT count(*) FROM background_jobs WHERE tenant_id=%s AND state='done'", (a,)
+                ).fetchone()[0]
+                == 2
+            )
         assert own.admin_change(visitor) == 1
         own.save_memories(*writes[-1])
         assert not own.recall_memories(visitor, vector)

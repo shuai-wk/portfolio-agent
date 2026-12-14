@@ -10,9 +10,9 @@ function Invoke-BenchmarkCompose {
 
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
-    $existing = & docker @compose ps --all --quiet benchmark eval-db
+    $existing = & docker @compose ps --all --quiet benchmark eval-db embedding
     if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect benchmark services' }
-    if ($existing) { throw 'Benchmark services already exist. Check the running evaluation first.' }
+    if ($existing) { throw 'Stop the local stack before using the isolated evaluation.' }
     try {
         Invoke-BenchmarkCompose up --no-build -d --wait benchmark
         Invoke-BenchmarkCompose exec -T benchmark python -m scale_corpus
@@ -23,7 +23,7 @@ try {
             Invoke-BenchmarkCompose exec -T benchmark python -m scripts.verify_live
         }
     } finally {
-        Invoke-BenchmarkCompose rm -sf benchmark eval-db
+        Invoke-BenchmarkCompose rm -sf benchmark eval-db embedding
     }
 } finally {
     Pop-Location
