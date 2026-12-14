@@ -4,7 +4,7 @@
 
 ## 初始化和验证
 
-从仓库根目录运行，已有数据库也需要执行版本 3 迁移。迁移可重复执行。
+从仓库根目录运行。Compose 在启动后端时执行版本 4 迁移，可重复执行。
 
 ```bash
 docker compose up -d --build --wait
@@ -34,4 +34,6 @@ docker compose exec backend python -m scripts.smoke_phase3
 
 ## 运行边界
 
-抽取与回答使用相同的模型配置。没有配置聊天模型时，默认 Mock 不产生有效记忆。抽取请求的 SDK 超时设为 12 秒，关闭自动重试。抽取、向量化和写库在普通响应返回或 SSE 的 `done` 之前同步执行，因此会增加完成耗时。记忆服务报错时跳过本次读写，保留正常问答结果。
+抽取、摘要与回答使用相同的真实模型配置。后端从仓库根目录的 `.env` 读取 `LLM_BASE_URL`、`LLM_API_KEY` 和 `LLM_MODEL`，进程环境变量优先。缺少模型名或密钥时，模型相关接口返回 HTTP 503。默认由独立 Worker 完成抽取、向量化和写库。普通回答或 SSE 的 `done` 返回时任务已入队，下一轮立即追问可能早于记忆写入。详见[后台任务与重试](OPERATIONS.md)。
+
+在数据库已迁移、服务已启动的环境中，执行 `docker compose exec backend python -m scripts.verify_live` 可以使用真实模型验证问答、SSE、偏好抽取、跨会话召回和增量摘要。该命令会产生模型费用，只使用临时租户和合成资料，结束时清理临时租户。它不属于离线自动化测试。

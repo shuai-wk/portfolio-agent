@@ -1,14 +1,27 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .tenancy import DEFAULT_TENANT_ID, DEFAULT_TENANT_NAME, DEFAULT_TENANT_SLUG
 
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+ENV_FILES: tuple[Path, ...] = (BACKEND_DIR / ".env",)
+if BACKEND_DIR.name == "backend":
+    ENV_FILES = (BACKEND_DIR.parent / ".env", *ENV_FILES)
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILES,
+        env_file_encoding="utf-8-sig",
+        extra="ignore",
+        hide_input_in_errors=True,
+        env_ignore_empty=True,
+    )
 
     database_url: str = "postgresql://postgres:postgres@localhost:5432/portfolio"
     default_tenant_id: UUID = DEFAULT_TENANT_ID
@@ -24,9 +37,16 @@ class Settings(BaseSettings):
     visitor_cookie_name: str = "portfolio_visitor"
     cookie_secure: bool = False
     llm_base_url: str = "https://api.openai.com/v1"
-    llm_api_key: str = ""
+    llm_api_key: str = Field(default="", repr=False)
     llm_model: str = ""
     llm_max_tokens: int = 1024
+    llm_context_window: int = 32768
+    llm_timeout_seconds: float = Field(default=30, gt=0, le=120)
+    llm_retries: int = Field(default=1, ge=0, le=3)
+    llm_fallback_model: str = ""
+    redis_url: str = Field(default="", repr=False)
+    embedding_cache_seconds: int = Field(default=600, ge=0)
+    background_jobs: bool = True
     embedding_base_url: str = "http://localhost:8080"
     embedding_api_key: str = ""
     embedding_model: str = "BAAI/bge-small-zh-v1.5"
@@ -38,4 +58,3 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-

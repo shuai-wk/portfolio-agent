@@ -1,39 +1,29 @@
 from collections.abc import Iterator
-from typing import Any
 from uuid import uuid4
 
 import psycopg
 
+from app.agent import Agent
 from app.config import get_settings
 from app.conversation_service import ConversationService
+from app.db import PgVectorRepo
+from app.embeddings import MockEmbedder
+from app.llm import LangfuseLLM
 from app.tenant_store import TenantStore
 
 
-class FakeAgent:
+class FakeChat:
     def __init__(self) -> None:
-        self.histories: list[list[dict[str, Any]]] = []
+        self.prompts: list[str] = []
 
-    def invoke(
-        self,
-        question: str,
-        history: list[dict[str, Any]] | None = None,
-    ) -> dict[str, Any]:
-        self.histories.append(history or [])
-        return {
-            "answer": f"answer: {question}",
-            "sources": [],
-        }
+    def invoke(self, prompt: str) -> str:
+        if "Question: " not in prompt:
+            return '{"memories":[]}'
+        self.prompts.append(prompt)
+        return "answer: " + prompt.split("Question: ", 1)[1].splitlines()[0]
 
-    def stream(
-        self,
-        question: str,
-        history: list[dict[str, Any]] | None = None,
-    ) -> Iterator[tuple[str, dict[str, Any]]]:
-        self.histories.append(history or [])
-        answer = f"answer: {question}"
-        yield ("sources", {"sources": []})
-        yield ("token", {"token": answer})
-        yield ("done", {"answer": answer, "sources": []})
+    def stream(self, prompt: str) -> Iterator[str]:
+        yield self.invoke(prompt)
 
 
 def main() -> None:
@@ -49,8 +39,13 @@ def main() -> None:
         store = TenantStore(settings.database_url, tenant_id)
         visitor = store.create_visitor({"purpose": "phase2-smoke"})
         conversation = store.create_conversation(visitor["id"], title="Phase 2")
-        agent = FakeAgent()
-        service = ConversationService(agent, store)
+        model = FakeChat()
+        agent = Agent(
+            MockEmbedder(settings.embedding_dim),
+            PgVectorRepo(settings.database_url, tenant_id=tenant_id),
+            LangfuseLLM(model),
+        )
+        service = ConversationService(agent, store, background=False)
 
         first = service.ask(
             visitor["id"],
@@ -73,8 +68,8 @@ def main() -> None:
             "user",
             "assistant",
         ]
-        assert agent.histories[1][0]["content"] == "第一问"
-        assert agent.histories[1][1]["content"] == "answer: 第一问"
+        assert "User: 第一问" in model.prompts[1]
+        assert "Assistant: answer: 第一问" in model.prompts[1]
 
         stream_events = list(
             service.stream(

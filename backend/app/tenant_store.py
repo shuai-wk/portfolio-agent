@@ -1,4 +1,5 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -7,7 +8,12 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from .context import PROMPT_VERSION, ContextPlan, Row, count_tokens
 from .memory import MemoryFact, decide_update, rank_memories
+
+
+class RequestConflict(ValueError):
+    pass
 
 
 class TenantStore:
@@ -178,6 +184,40 @@ class TenantStore:
             )
             return cur.fetchone()
 
+    @contextmanager
+    def request_lock(self, conversation_id: UUID, key: str) -> Iterator[None]:
+        # Session lock survives transaction boundaries and closes on disconnect.
+        with self._connection() as conn:
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS acquired",
+                    (f"{self.tenant_id}:{conversation_id}:{key}",),
+                )
+                if not cur.fetchone()["acquired"]:
+                    raise RequestConflict("该消息正在处理中，请稍后重试。")
+            yield
+
+    def find_turn(
+        self,
+        conversation_id: UUID,
+        visitor_id: UUID,
+        key: str,
+    ) -> tuple[Row | None, Row | None]:
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT m.id, m.role, m.content, m.metadata, m.client_message_id
+                FROM messages m JOIN conversations c
+                    ON c.id = m.conversation_id AND c.tenant_id = m.tenant_id
+                WHERE c.tenant_id = %s AND c.id = %s AND c.visitor_id = %s
+                  AND c.expires_at > now() AND m.client_message_id IN (%s, %s)
+                """,
+                (self.tenant_id, conversation_id, visitor_id, key, key + ":assistant"),
+            )
+            rows = {row["client_message_id"]: row for row in cur.fetchall()}
+            return rows.get(key), rows.get(key + ":assistant")
+
     def append_message(
         self,
         conversation_id: UUID,
@@ -188,6 +228,7 @@ class TenantStore:
         client_message_id: str | None = None,
         token_count: int = 0,
         metadata: dict[str, Any] | None = None,
+        job_source_id: UUID | None = None,
     ) -> dict[str, Any]:
         message_id = uuid4()
         with self._connection() as conn, conn.cursor() as cur:
@@ -220,6 +261,30 @@ class TenantStore:
             message = cur.fetchone()
             if message is None:
                 raise LookupError("conversation not found for visitor")
+            if message["role"] != role or message["content"] != content:
+                raise RequestConflict("消息编号已用于其他内容。")
+            if job_source_id is not None:
+                # Outbox and answer commit together. No prompt, secret or answer in the queue.
+                cur.execute(
+                    """
+                    INSERT INTO background_jobs (tenant_id, message_id, kind)
+                    SELECT tenant_id, id, unnest(ARRAY['memory','summary'])
+                    FROM messages WHERE tenant_id = %s AND conversation_id = %s
+                        AND id = %s AND role = 'user'
+                    ON CONFLICT DO NOTHING
+                    """,
+                    (self.tenant_id, conversation_id, job_source_id),
+                )
+            context = (metadata or {}).get("context", {})
+            if "fallback_used" in context.get("notices", []) and context.get("request_id"):
+                cur.execute(
+                    """
+                    UPDATE context_traces SET fallback_used = true
+                    WHERE tenant_id = %s AND visitor_id = %s AND conversation_id = %s
+                        AND request_id = %s
+                    """,
+                    (self.tenant_id, visitor_id, conversation_id, context["request_id"]),
+                )
             cur.execute(
                 """
                 UPDATE conversations
@@ -246,11 +311,146 @@ class TenantStore:
                 WHERE m.tenant_id = %s
                   AND m.conversation_id = %s
                   AND c.visitor_id = %s
-                ORDER BY m.created_at
+                ORDER BY m.created_at, m.id
                 """,
                 (self.tenant_id, conversation_id, visitor_id),
             )
             return cur.fetchall()
+
+    def load_context_history(
+        self,
+        conversation_id: UUID,
+        visitor_id: UUID,
+    ) -> tuple[Row | None, list[Row]]:
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT s.id, s.version, s.content, s.from_message_id, s.to_message_id,
+                       last_message.created_at AS through_time
+                FROM conversation_summaries s
+                JOIN conversations c ON c.tenant_id = s.tenant_id AND c.id = s.conversation_id
+                JOIN messages last_message ON last_message.tenant_id = c.tenant_id
+                    AND last_message.conversation_id = c.id AND last_message.id = s.to_message_id
+                WHERE c.tenant_id = %s AND c.id = %s AND c.visitor_id = %s
+                    AND c.expires_at > now()
+                ORDER BY s.version DESC LIMIT 1
+                """,
+                (self.tenant_id, conversation_id, visitor_id),
+            )
+            summary = cur.fetchone()
+            cur.execute(
+                """
+                SELECT m.id, m.role, m.content FROM messages m
+                JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
+                WHERE c.tenant_id = %s AND c.id = %s AND c.visitor_id = %s
+                    AND c.expires_at > now()
+                    AND (m.created_at, m.id) > (coalesce(%s::timestamptz, '-infinity'), %s::uuid)
+                ORDER BY m.created_at, m.id
+                """,
+                (
+                    self.tenant_id,
+                    conversation_id,
+                    visitor_id,
+                    summary["through_time"] if summary else None,
+                    summary["to_message_id"] if summary else None,
+                ),
+            )
+            return summary, cur.fetchall()
+
+    def save_summary(
+        self,
+        conversation_id: UUID,
+        visitor_id: UUID,
+        summary: Row,
+    ) -> Row | None:
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO conversation_summaries (
+                    tenant_id, conversation_id, content, token_count,
+                    from_message_id, to_message_id, version
+                )
+                SELECT c.tenant_id, c.id, %s, %s, a.id, b.id, %s
+                FROM conversations c
+                JOIN messages a ON a.tenant_id = c.tenant_id AND a.conversation_id = c.id
+                JOIN messages b ON b.tenant_id = c.tenant_id AND b.conversation_id = c.id
+                WHERE c.tenant_id = %s AND c.id = %s AND c.visitor_id = %s
+                    AND c.expires_at > now() AND a.id = %s AND b.id = %s
+                ON CONFLICT (tenant_id, conversation_id, version) DO NOTHING
+                RETURNING id, version, content, from_message_id, to_message_id
+                """,
+                (
+                    summary["content"],
+                    count_tokens(summary["content"]),
+                    summary["version"],
+                    self.tenant_id,
+                    conversation_id,
+                    visitor_id,
+                    summary["from_message_id"],
+                    summary["to_message_id"],
+                ),
+            )
+            return cur.fetchone()
+
+    def save_context_trace(
+        self,
+        conversation_id: UUID,
+        visitor_id: UUID,
+        request_id: str,
+        plan: ContextPlan,
+    ) -> None:
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO context_traces (
+                    tenant_id, conversation_id, visitor_id, request_id, prompt_version,
+                    token_budget, tokens_used, included_items, dropped_items,
+                    context_snapshot, truncated, fallback_used
+                )
+                SELECT tenant_id, id, visitor_id, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                FROM conversations
+                WHERE tenant_id = %s AND id = %s AND visitor_id = %s AND expires_at > now()
+                RETURNING id
+                """,
+                (
+                    request_id,
+                    PROMPT_VERSION,
+                    plan.budget,
+                    plan.used,
+                    Jsonb(plan.included),
+                    Jsonb(plan.dropped),
+                    plan.prompt,
+                    plan.truncated,
+                    plan.fallback,
+                    self.tenant_id,
+                    conversation_id,
+                    visitor_id,
+                ),
+            )
+            if not cur.fetchone():
+                raise LookupError("conversation unavailable for trace")
+
+    def get_context_trace(
+        self,
+        conversation_id: UUID,
+        visitor_id: UUID,
+        request_id: str,
+    ) -> Row | None:
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT t.*, m.metadata->'context'->'provider_usage' AS provider_usage
+                FROM context_traces t
+                JOIN conversations c ON c.tenant_id = t.tenant_id AND c.id = t.conversation_id
+                    AND c.visitor_id = t.visitor_id
+                LEFT JOIN messages m ON m.tenant_id = c.tenant_id AND m.conversation_id = c.id
+                    AND m.role = 'assistant' AND m.metadata->'context'->>'request_id' = t.request_id
+                WHERE t.tenant_id = %s AND t.conversation_id = %s AND t.visitor_id = %s
+                    AND t.request_id = %s AND c.expires_at > now()
+                """,
+                (self.tenant_id, conversation_id, visitor_id, request_id),
+            )
+            return cur.fetchone()
 
     def create_memory(
         self,
@@ -463,6 +663,9 @@ class TenantStore:
                 )
 
     def recall_memories(self, visitor_id: UUID, vector: list[float]) -> list[str]:
+        return [item["content"] for item in self.recall_memory_items(visitor_id, vector)]
+
+    def recall_memory_items(self, visitor_id: UUID, vector: list[float]) -> list[Row]:
         with self._connection() as conn, conn.cursor() as cur:
             self._expire_memories(cur, visitor_id)
             cur.execute(
@@ -495,7 +698,11 @@ class TenantStore:
                 (self.tenant_id, visitor_id, [row["id"] for row in rows]),
             )
             accessed = {row["memory_id"] for row in cur.fetchall()}
-            return [row["content"] for row in rows if row["id"] in accessed]
+            return [
+                {"id": row["id"], "content": row["content"]}
+                for row in rows
+                if row["id"] in accessed
+            ]
 
     def list_memories_for_admin(
         self,

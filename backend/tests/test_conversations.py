@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import Mock
@@ -7,6 +8,8 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from app.config import Settings, get_settings
+from app.context import ContextBuilder, ContextPlan, Row
 from app.dependencies import get_tenant_store, get_visitor
 from app.main import app, get_agent
 from app.memory import EXTRACTION_PROMPT, MemoryFact
@@ -21,6 +24,43 @@ class FakeTenantStore:
         self.messages: dict[UUID, list[dict[str, Any]]] = {}
         self.memories: dict[UUID, dict[str, MemoryFact]] = {}
         self.source_ids: list[UUID] = []
+        self.summaries: dict[UUID, Row] = {}
+        self.traces: dict[str, ContextPlan] = {}
+        self.jobs: list[UUID] = []
+
+    def request_lock(self, conversation_id: UUID, key: str) -> nullcontext[None]:
+        return nullcontext()
+
+    def find_turn(
+        self, conversation_id: UUID, visitor_id: UUID, key: str
+    ) -> tuple[Row | None, Row | None]:
+        rows = {r["client_message_id"]: r for r in self.list_messages(conversation_id, visitor_id)}
+        return rows.get(key), rows.get(key + ":assistant")
+
+    def load_context_history(
+        self,
+        conversation_id: UUID,
+        visitor_id: UUID,
+    ) -> tuple[Row | None, list[Row]]:
+        summary = self.summaries.get(conversation_id)
+        rows = self.list_messages(conversation_id, visitor_id)
+        if summary:
+            through = [m["id"] for m in rows].index(summary["to_message_id"])
+            rows = rows[through + 1 :]
+        return summary, rows
+
+    def save_summary(self, conversation_id: UUID, visitor_id: UUID, summary: Row) -> Row:
+        self.summaries[conversation_id] = {"id": uuid4(), **summary}
+        return self.summaries[conversation_id]
+
+    def save_context_trace(
+        self,
+        conversation_id: UUID,
+        visitor_id: UUID,
+        request_id: str,
+        plan: ContextPlan,
+    ) -> None:
+        self.traces[request_id] = plan
 
     def save_memories(
         self, visitor_id: UUID, message_id: UUID, facts: list[tuple[MemoryFact, list[float]]]
@@ -29,8 +69,11 @@ class FakeTenantStore:
         for fact, _ in facts:
             self.memories.setdefault(visitor_id, {})[fact.key] = fact
 
-    def recall_memories(self, visitor_id: UUID, vector: list[float]) -> list[str]:
-        return [fact.content for fact in self.memories.get(visitor_id, {}).values()]
+    def recall_memory_items(self, visitor_id: UUID, vector: list[float]) -> list[Row]:
+        return [
+            {"id": key, "content": fact.content}
+            for key, fact in self.memories.get(visitor_id, {}).items()
+        ]
 
     def create_conversation(self, visitor_id: UUID, *, title: str) -> dict:
         now = datetime.now(UTC)
@@ -79,6 +122,7 @@ class FakeTenantStore:
         client_message_id: str | None = None,
         token_count: int = 0,
         metadata: dict[str, Any] | None = None,
+        job_source_id: UUID | None = None,
     ) -> dict:
         if self.get_conversation(conversation_id, visitor_id) is None:
             raise LookupError("conversation not found")
@@ -94,6 +138,8 @@ class FakeTenantStore:
             "created_at": datetime.now(UTC),
         }
         self.messages[conversation_id].append(message)
+        if job_source_id:
+            self.jobs.append(job_source_id)
         return message
 
 
@@ -104,6 +150,7 @@ def fake_store() -> FakeTenantStore:
 
 @pytest.fixture
 def conversation_client(fake_agent, fake_store: FakeTenantStore):
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, background_jobs=False)
     app.dependency_overrides[get_agent] = lambda: fake_agent
     app.dependency_overrides[get_tenant_store] = lambda: fake_store
     app.dependency_overrides[get_visitor] = lambda: {"id": VISITOR_ID}
@@ -228,7 +275,7 @@ def test_memory_crosses_sessions_without_entering_sources(
 
 def test_memory_failures_do_not_break_answer(conversation_client, fake_agent, fake_store) -> None:
     session = create_conversation(conversation_client)
-    fake_store.recall_memories = Mock(side_effect=RuntimeError("offline"))
+    fake_store.recall_memory_items = Mock(side_effect=RuntimeError("offline"))
     fake_agent.llm.llm.invoke = Mock(side_effect=TimeoutError())
     response = conversation_client.post(
         f"/api/conversations/{session}/ask/stream", json={"question": "失败测试"}
@@ -249,4 +296,80 @@ def test_interrupted_answer_does_not_extract_memory(
     )
     assert "event: error" in response.text
     extract.assert_not_called()
+    assert not fake_store.source_ids
+
+
+def test_summary_incremental_trace_and_private_replay(
+    conversation_client, fake_agent, fake_store
+) -> None:
+    session = create_conversation(conversation_client)
+    path = f"/api/conversations/{session}/ask"
+    for index in range(6):
+        response = conversation_client.post(path, json={"question": f"第{index}问"})
+        stats = response.json()["context"]
+        assert stats["tokens_used"] <= stats["token_budget"]
+        assert stats["request_id"] in fake_store.traces
+    assert not fake_store.summaries
+    stream = conversation_client.post(path + "/stream", json={"question": "下一问"})
+    done = json.loads(stream.text.split("event: done\ndata: ")[1])
+    trace = fake_store.traces[done["context"]["request_id"]]
+    assert trace.prompt == fake_agent.llm.llm.calls[-2]
+    assert trace.fallback and "Summary:" in trace.prompt
+    assert "context_snapshot" not in stream.text and "第0问" not in stream.text
+    assert len([r for r in trace.dropped if r["reason"] == "summarized"]) == 6
+    first = fake_store.summaries[UUID(session)]
+    assert first["version"] == 1
+    for index in range(3):
+        response = conversation_client.post(path, json={"question": f"补充{index}"})
+    current = fake_store.summaries[UUID(session)]
+    assert current["version"] == 2
+    assert current["from_message_id"] == first["from_message_id"]
+    assert current["to_message_id"] != first["to_message_id"]
+    assert all(m["token_count"] > 0 for m in fake_store.messages[UUID(session)])
+
+
+@pytest.mark.parametrize("suffix", ["", "/stream"])
+def test_oversized_question_rejected_before_persistence(
+    conversation_client, fake_agent, fake_store, suffix
+) -> None:
+    session = create_conversation(conversation_client)
+    fake_agent.context = ContextBuilder(window=1400, reserve=512)
+    response = conversation_client.post(
+        f"/api/conversations/{session}/ask{suffix}", json={"question": "长" * 500}
+    )
+    assert response.status_code == 422
+    assert not fake_store.messages[UUID(session)]
+    assert not fake_agent.embedder.calls
+
+
+def test_failed_trace_does_not_leak_or_invent_a_replay_id(conversation_client, fake_store) -> None:
+    session = create_conversation(conversation_client)
+    fake_store.save_context_trace = Mock(side_effect=RuntimeError("sensitive error details"))
+    result = conversation_client.post(
+        f"/api/conversations/{session}/ask", json={"question": "最近的项目"}
+    )
+    assert result.status_code == 200
+    assert result.json()["context"]["request_id"] is None
+    assert "sensitive error" not in result.text
+
+
+@pytest.mark.parametrize("suffix", ["", "/stream"])
+def test_async_idempotent_replay_and_conflict(
+    conversation_client, fake_agent, fake_store, suffix
+) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, background_jobs=True)
+    session = create_conversation(conversation_client)
+    path = f"/api/conversations/{session}/ask"
+    payload = {"question": "资料", "client_message_id": "request-1"}
+    initial = conversation_client.post(path + suffix, json=payload)
+    assert initial.status_code == 200
+    for route in [path, path + "/stream"]:
+        replay = conversation_client.post(route, json=payload)
+        assert replay.status_code == 200
+        assert "mock answer" in replay.text
+        conflict = conversation_client.post(route, json={**payload, "question": "不同问题"})
+        assert conflict.status_code == 409
+    assert len(fake_store.messages[UUID(session)]) == 2
+    assert len(fake_store.jobs) == len(fake_store.traces) == 1
+    assert len(fake_agent.llm.llm.calls) == 1
     assert not fake_store.source_ids

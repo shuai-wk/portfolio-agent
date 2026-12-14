@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .context import count_tokens
 from .embeddings import Embedder
 from .llm import LLM
 
@@ -67,11 +68,13 @@ class Extraction(BaseModel):
     memories: list[MemoryFact] = Field(max_length=4)
 
 
-def extract_facts(question: str, output: str) -> list[MemoryFact]:
+def extract_facts(question: str, output: str, *, strict: bool = False) -> list[MemoryFact]:
     fenced = re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", output, re.S | re.I)
     try:
         batch = Extraction.model_validate_json(fenced[1] if fenced else output)
     except ValidationError:
+        if strict:
+            raise
         return []
     facts = {
         fact.key: fact
@@ -145,26 +148,36 @@ def rank_memories(rows: list[dict[str, Any]], now: datetime) -> list[dict[str, A
 
 
 class MemoryService:
-    def __init__(self, llm: LLM, embedder: Embedder, store: "TenantStore") -> None:
+    def __init__(
+        self, llm: LLM, embedder: Embedder, store: "TenantStore", *, budget: int | None = None
+    ) -> None:
         self.llm = llm
         self.embedder = embedder
         self.store = store
+        self.budget = budget
 
-    def remember(self, visitor_id: UUID, message_id: UUID, question: str) -> None:
+    def remember(
+        self, visitor_id: UUID, message_id: UUID, question: str, *, strict: bool = False
+    ) -> None:
         if SENSITIVE.search(question):
             return
         try:
-            output = self.llm.invoke(EXTRACTION_PROMPT + json.dumps(question, ensure_ascii=False))
-            facts = extract_facts(question, output)
+            prompt = EXTRACTION_PROMPT + json.dumps(question, ensure_ascii=False)
+            if self.budget is not None and count_tokens(prompt) > self.budget:
+                return
+            output = self.llm.invoke(prompt)
+            facts = extract_facts(question, output, strict=strict)
             if facts:
                 vectors = [(fact, self.embedder.embed(fact.content)) for fact in facts]
                 self.store.save_memories(visitor_id, message_id, vectors)
         except Exception as exc:
+            if strict:
+                raise
             logger.warning("Memory extraction or write failed (%s)", type(exc).__name__)
 
-    def recall(self, visitor_id: UUID, vector: list[float]) -> list[str]:
+    def recall(self, visitor_id: UUID, vector: list[float]) -> list[dict[str, Any]]:
         try:
-            return self.store.recall_memories(visitor_id, vector)
+            return self.store.recall_memory_items(visitor_id, vector)
         except Exception as exc:
             logger.warning("Memory recall failed (%s)", type(exc).__name__)
             return []

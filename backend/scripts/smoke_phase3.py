@@ -58,7 +58,7 @@ def main() -> None:
         llm = ScriptedLLM()
         embedder = build_embedder(settings)
         agent = Agent(embedder, PgVectorRepo(dsn, tenant_id=tenant), LangfuseLLM(llm))
-        service = ConversationService(agent, store)
+        service = ConversationService(agent, store, background=False)
         first = store.create_conversation(visitor)["id"]
         second = store.create_conversation(visitor)["id"]
         question = "我偏好简洁回答，关注向量检索"

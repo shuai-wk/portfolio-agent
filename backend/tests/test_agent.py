@@ -2,7 +2,7 @@ from app.llm import MockLLM
 
 
 def test_node_names(fake_agent) -> None:
-    assert fake_agent.node_names() == ["retrieve", "generate"]
+    assert fake_agent.node_names() == ["retrieve", "build_context", "generate"]
 
 
 def test_empty_document_search_keeps_visitor_context_separate(fake_agent, fake_repo) -> None:

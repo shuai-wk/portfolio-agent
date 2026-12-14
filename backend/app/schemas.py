@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
-    client_message_id: str | None = Field(default=None, max_length=128)
+    client_message_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class ConversationCreateRequest(BaseModel):
@@ -51,7 +51,18 @@ class AskResponse(BaseModel):
     sources: list[Source]
 
 
+class ContextUsage(BaseModel):
+    request_id: str | None = None
+    counter: str
+    provider_usage: dict[str, int]
+    notices: list[str] = Field(default_factory=list)
+    token_budget: int
+    tokens_used: int
+    truncated: bool
+
+
 class ConversationAskResponse(AskResponse):
+    context: ContextUsage | None
     conversation_id: UUID
     user_message_id: UUID
     assistant_message_id: UUID

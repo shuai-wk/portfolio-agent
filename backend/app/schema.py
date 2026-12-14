@@ -4,7 +4,7 @@ import psycopg
 
 from .tenancy import DEFAULT_TENANT_ID, DEFAULT_TENANT_NAME, DEFAULT_TENANT_SLUG
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def build_schema_statements(
@@ -99,6 +99,28 @@ def build_schema_statements(
             FOREIGN KEY (conversation_id, tenant_id)
                 REFERENCES conversations(id, tenant_id) ON DELETE CASCADE
         )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS background_jobs (
+            id bigserial PRIMARY KEY,
+            tenant_id uuid NOT NULL,
+            message_id uuid NOT NULL,
+            kind text NOT NULL CHECK (kind IN ('memory','summary')),
+            state text NOT NULL DEFAULT 'pending'
+                CHECK (state IN ('pending','running','done','failed')),
+            attempts integer NOT NULL DEFAULT 0,
+            available_at timestamptz NOT NULL DEFAULT now(),
+            last_error text,
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            UNIQUE (tenant_id, message_id, kind),
+            FOREIGN KEY (message_id, tenant_id) REFERENCES messages(id, tenant_id)
+                ON DELETE CASCADE
+        )
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS jobs_available_idx
+        ON background_jobs (tenant_id, available_at, id)
+        WHERE state IN ('pending', 'running')
         """,
         """
         CREATE TABLE IF NOT EXISTS conversation_summaries (

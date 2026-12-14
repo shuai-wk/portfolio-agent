@@ -11,4 +11,4 @@ def test_health_agent(client) -> None:
     response = client.get("/health/agent")
 
     assert response.status_code == 200
-    assert response.json() == {"nodes": ["retrieve", "generate"]}
+    assert response.json() == {"nodes": ["retrieve", "build_context", "generate"]}
