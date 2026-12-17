@@ -1,304 +1,93 @@
 # Portfolio Agent
 
-求职作品集 Agent：访客可浏览我的经历，并向内置 Agent 提问，Agent 基于真实资料回答。
+**能引用原文、记住访客偏好的个人作品集问答助手。** 我独立完成了资料索引、检索与记忆服务、访客对话页、管理控制台和评测脚本的开发。
 
-## 架构
+面试官可以从“你做过哪些项目？”开始，追问“其中的检索效果怎么测？”，再点击回答中的编号核对原文。访客也可以指定“请先给结论，再讲技术细节”。偏好写入后，同一访客在新会话中也能沿用这一要求。
+
+[系统架构](#系统架构) · [关键设计](#关键设计) · [实验结果](#实验结果) · [测试与故障恢复](#测试与故障恢复) · [部署指南](docs/deployment.md)
+
+![Portfolio Agent 实际运行截图，左侧为会话列表，首页提供项目作品、技术能力和实习经历三个提问入口](docs/chat.png)
+
+## 系统架构
 
 ```mermaid
-flowchart LR
-    Browser[浏览器] --> Frontend[frontend: Next.js 16]
-    Frontend -->|POST /api/ask| Backend[backend: FastAPI + LangGraph]
-    Backend --> DB[(PostgreSQL + pgvector)]
-    Backend --> Embedding[embedding: BGE TEI]
-    Backend --> LLM[DeepSeek / OpenAI-compatible API]
-    Backend --> Langfuse[Langfuse]
+flowchart TD
+    UI["访客对话页 · 管理控制台"] --> BFF["Next.js 16 · TypeScript"]
+    BFF -->|HTTP / SSE| API["FastAPI · Python 3.12"]
+    API --> Agent["LangGraph · 检索 → 上下文装配 → 生成"]
+    Agent --> BGE["BGE 中文向量模型 · TEI"]
+    Agent --> Redis["Redis · 查询向量缓存"]
+    Agent --> LLM["OpenAI 兼容接口 · DeepSeek Flash"]
+    Agent --> DB[("PostgreSQL 16 + pgvector")]
+    API -->|保存会话、快照及任务| DB
+    DB -->|领取任务| Worker["Worker · 记忆抽取与增量摘要"]
+    Worker -->|写入记忆与摘要| DB
+    Worker --> LLM
 ```
 
-## 快速开始
+- **在线问答**由 Next.js 服务端转发，模型密钥由后端持有。普通请求由 LangGraph 编排，流式请求复用检索和上下文装配逻辑，通过 SSE 推送处理进度、来源和回答文本。[问答实现](backend/app/agent.py) · [前端引用交互](frontend/app/answer.tsx)
+- **后台处理**将回答和记忆、摘要任务放在同一个 PostgreSQL 事务中提交。Worker 异步执行任务，访客无需等待偏好抽取结束。若立即追问，上一轮的记忆可能仍在写入。[会话服务](backend/app/conversation_service.py) · [Worker](backend/app/worker.py)
+- **管理控制台**按访客展示画像、记忆时间线和请求快照。管理员可以编辑、删除或重置记忆，也能定位某段资料因何被裁剪。[控制台实现](frontend/app/admin/page.tsx)
 
-### 0. 环境要求
+## 关键设计
 
-- Docker Desktop（含 Compose v2）
-- Git
-- 一个 OpenAI-compatible 的 LLM API key（本文以 DeepSeek 为例）
-- 可选：`cloudflared`，用于把本地服务暴露到公网
+### 如何让访客核对回答依据？
 
-### 1. 获取代码
+将 Markdown 资料按标题切分，用 BGE-small-zh-v1.5 编码为 512 维向量。pgvector 先召回 30 个候选，再按 **30% 余弦相似度 + 70% 归一化 BM25** 重排，取前 5 个进入预算分配。系统只把实际放入提示词的资料片段列为来源，访客可点击引用查看对应内容。[索引脚本](backend/scripts/seed.py) · [重排逻辑](backend/app/agent.py)
 
-```bash
-git clone https://github.com/shuai-wk/portfolio-agent.git
-cd portfolio-agent
-```
+### 如何记住访客，又避免把偏好写成作者经历？
 
-### 2. 配置环境变量
+最近消息和增量摘要保留当前会话的上下文。跨会话记忆按租户和访客隔离，单独传给模型，用于调整回答方式和关注重点。只有作品集资料可以作为引用证据。
 
-```bash
-cp .env.example .env
-```
+模型从访客原话中抽取职业、语言、风格等七类信息。写入前校验原文和置信度，再用别名、向量相似度和消息时间合并重复项、处理偏好更正。召回时综合相关度、重要度、置信度与时间衰减，最多选取 5 条。[记忆策略与评分公式](backend/MEMORY.md) · [实现](backend/app/memory.py)
 
-至少把 `POSTGRES_PASSWORD` 改掉。模型 key 的完整说明见[接入真实模型](#接入真实模型)。
+### 多轮对话超出上下文窗口时保留什么？
 
-### 3. 准备本地数据
+先为回答预留空间，完整保留系统指令和当前问题。剩余预算初始分给检索证据 **45%**、近期消息 **30%**、访客记忆 **15%** 和历史摘要 **10%**，未用完的额度可重新分配。预算按 UTF-8 字节数保守估算，模型返回的实际用量另行记录。
 
-```bash
-cp -r data.example data
-```
+一条偏好放不下时整条跳过，避免截掉否定词。系统记录入选内容、裁剪原因和提示词快照，便于按请求回放排查。[预算与回放](backend/CONTEXT.md) · [装配实现](backend/app/context.py)
 
-把你的真实资料写成 Markdown 放进 `data/documents/*.md`。每个文件会按标题切块后入库，建议按主题拆分，例如：
+## 实验结果
 
-```text
-data/documents/
-├── 01_profile.md
-├── 02_education.md
-├── 03_internship_knowledge_graph.md
-├── 04_internship_agent.md
-├── 05_project_detection.md
-├── 06_skills.md
-└── 07_patents_awards.md
-```
+### 直接说出模块名和描述用途，检索效果相差多少？
 
-`data/` 已加入 `.gitignore`，你的资料不会进入 GitHub。
+在 **10,000 条合成项目文档**中选取 100 个目标，每个目标分别用模块名和用途提问，共 200 条查询。每题对应一条目标文档，Recall@5 表示目标进入前五的比例。
 
-### 4. 启动服务
+| 问法 | 排序方式 | Recall@1 | Recall@5 | MRR@5 |
+|---|---|---:|---:|---:|
+| 直接说出模块名 | 纯向量 | 100% | 100% | 1.0000 |
+| 直接说出模块名 | 当前混合排序 | 100% | 100% | 1.0000 |
+| 描述用途 | 纯向量 | 49% | 73% | 0.5748 |
+| 描述用途 | 当前混合排序 | 24% | 63% | 0.3640 |
 
-```bash
-docker compose up --build -d
-docker compose ps
-```
+**描述用途时，混合排序的 Recall@5 比纯向量低 10 个百分点。** 例如“海桥工业项目怎么查找相似文档？”对应“海桥工业检索”。纯向量将它排在第一，混排后却跌出前五。同一项目的文档共享大量字词，较高的 BM25 权重可能放大这些重合。下一步可在独立验证集上比较不同权重，再用真实访客问法复测。[逐题排名](eval/stage7_retrieval.json) · [切块策略对照实验](eval/report_chunking.md)
 
-四个服务都应为 running，`postgres`、`embedding` 和 `backend` 应为 healthy。首次构建会下载镜像并安装依赖，需要几分钟。
+### 检索和流式回答分别要多久？
 
-首次启动 `embedding` 服务时还会下载 `BAAI/bge-small-zh-v1.5` 模型权重。模型缓存保存在
-`hf_cache` 卷中，后续启动不需要重复下载。
+以下为 Windows Docker Desktop 本地短测，使用独立评测库、合成语料和真实 BGE 模型。流式问答调用 DeepSeek Flash，仅要求回答技术名。
 
-### 5. 导入索引
+| 测试范围 | 并发 | 成功请求 | 吞吐量 | 延迟 P50 | 延迟 P95 |
+|---|---:|---:|---:|---:|---:|
+| 检索节点，关闭 Redis 缓存 | 1 | 64/64 | 5.11 次/秒 | 191 ms | 301 ms |
+| 检索节点，关闭 Redis 缓存 | 8 | 64/64 | 23.05 次/秒 | 325 ms | 436 ms |
+| FastAPI 流式短回答，计至首字 | 1 | 4/4 | 0.95 次/秒 | 760 ms | 1,760 ms |
+| FastAPI 流式短回答，计至首字 | 4 | 8/8 | 3.07 次/秒 | 1,020 ms | 1,551 ms |
 
-```bash
-docker compose run --rm backend python -m scripts.seed
-```
+检索计时覆盖编码、向量查询和重排。首字计时从后端 HTTP 请求发出到收到首个非空 Token，包含检索和模型调用，范围限于单轮接口。12 次短回答均完成流式传输，回答正确性需另行评估。样本较少，两档首字 P95 均为各档最大值。[完整评测与复现步骤](eval/report_stage7.md) · [逐请求耗时](eval/stage7_flash.json)
 
-看到 `Seeded N documents ...` 即表示索引已写入 PostgreSQL。
+## 测试与故障恢复
 
-### 6. 本地验证
+| 验证范围 | 方法与结果 |
+|---|---|
+| 自动化测试 | 后端 **88 项 pytest 通过**，覆盖预算裁剪、记忆冲突、流式中断、鉴权与幂等重放等。通过依赖注入替换外部模型和检索服务。Ruff、前端 ESLint 与 TypeScript 类型检查通过。[测试代码](backend/tests) · [CI](.github/workflows/ci.yml) |
+| 真实模型记忆抽取 | 10 条合成样本中 **9 条**的字段和值与标注完全一致，4 条负例均返回空集合。唯一差异是模型将“物流”抽取为“物流行业”。[样本与输出](eval/stage7_flash.json) |
+| 隔离与任务恢复 | 在两个临时租户中验证会话、记忆、快照和任务隔离，覆盖旧偏好迟到、记忆重置、任务重领和旧 Worker 迟到提交。[数据库回归](eval/check_state.py) |
+| 真实模型多轮回归 | 验证跨会话偏好召回、幂等重放和增量摘要。一次摘要 JSON 解析失败触发重试，最终 4 项后台任务全部完成并生成摘要。[回归脚本](backend/scripts/verify_live.py) · [重试机制](backend/OPERATIONS.md) |
+| 本地部署 | Docker Compose 启动 6 个服务，前端、后端、PostgreSQL、Redis 和 BGE 通过健康检查，Worker 正常运行。首页与管理登录页返回 200，匿名访问管理接口返回 401。[验收记录](eval/report_stage7.md#本地部署验收) |
 
-```bash
-curl http://localhost:8000/health
-```
+## 本地运行与复现
 
-期望返回：
+仓库提供[示例资料](data.example/documents/01_example.md)和[合成评测语料](eval/corpus)。个人作品集资料保存在本地 `data/`，由索引脚本导入数据库。
 
-```json
-{"status":"ok"}
-```
-
-浏览器打开 http://localhost:3000，输入问题即可。
-
-多轮会话接口：
-
-```text
-POST /api/conversations
-GET  /api/conversations
-GET  /api/conversations/{conversation_id}/messages
-POST /api/conversations/{conversation_id}/ask
-POST /api/conversations/{conversation_id}/ask/stream
-```
-
-匿名访客通过 HttpOnly Cookie 识别。需要在其他浏览器恢复同一访客时，可传
-`X-Visitor-Token` 请求头。
-
-### 停止
-
-```bash
-docker compose down
-```
-
-## 公网访问（Cloudflare Tunnel）
-
-目标：把本机的前端 `localhost:3000` 暴露成一个公网 HTTPS 地址，数据仍然只留在你本机。
-
-### 临时 Quick Tunnel（无需账号）
-
-Windows 下载并启动：
-
-```powershell
-Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile cloudflared.exe
-.\cloudflared.exe --version
-.\cloudflared.exe tunnel --url http://localhost:3000 --no-autoupdate --protocol http2
-```
-
-macOS / Linux：
-
-```bash
-cloudflared tunnel --url http://localhost:3000 --no-autoupdate --protocol http2
-```
-
-终端会输出类似内容：
-
-```text
-Your quick Tunnel has been created! Visit it at:
-https://<random>.trycloudflare.com
-```
-
-把这个地址发给别人即可。首次可能需要等几秒到几十秒才能访问。
-
-说明：
-
-- `--protocol http2` 用于 QUIC/UDP 被网络拦截的环境。如果日志里 `UDP Connectivity` 为 FAIL，就保留这个参数。
-- Quick Tunnel 不需要 Cloudflare 账号，但地址是临时的，重启后会变化，也没有 uptime 保证。
-- 电脑休眠、Docker 停止或 `cloudflared` 退出，链接就会失效。
-- 停止：在运行 `cloudflared` 的终端按 `Ctrl+C`，或在 Windows 执行 `Stop-Process -Name cloudflared`。
-
-### 稳定 Named Tunnel（可选，需要域名）
-
-如果需要固定域名，使用 Cloudflare 账号和已接入 Cloudflare 的域名：
-
-```bash
-cloudflared tunnel login
-cloudflared tunnel create portfolio-agent
-cloudflared tunnel route dns portfolio-agent agent.example.com
-```
-
-创建 `%USERPROFILE%\.cloudflared\config.yml`：
-
-```yaml
-tunnel: portfolio-agent
-credentials-file: C:\Users\<you>\.cloudflared\<tunnel-id>.json
-ingress:
-  - hostname: agent.example.com
-    service: http://localhost:3000
-  - service: http_status:404
-```
-
-启动：
-
-```bash
-cloudflared tunnel run portfolio-agent
-```
-
-长期公开时建议再加 Cloudflare Access、限流或访问口令，避免陌生人消耗你的 LLM 额度。
-
-## 数据与隐私
-
-仓库只包含代码和合成示例，不包含个人资料。个人语料放在本地的 `data/documents/*.md`，`data/` 已加入 `.gitignore`。
-
-- 数据存在你本机的 PostgreSQL 和 `data/` 目录。
-- Cloudflare 只转发 HTTP 流量，不保存你的语料。
-- `.env` 里的 API key 不会被提交。
-- `eval/corpus/` 是合成评测样例，不含个人数据。
-
-公开部署前请确认：你愿意让访客通过提问看到哪些信息（例如电话、邮箱、政治面貌等）。
-
-## 接入真实模型
-
-后端通过 OpenAI-compatible 接口调用 LLM；未配置 key 时自动回退到 Mock，方便本地跑通：
-
-```bash
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_API_KEY=sk-...
-LLM_MODEL=gpt-4o-mini
-LLM_MAX_TOKENS=1024
-```
-
-也可以换成 DashScope、智谱、DeepSeek 或本地 Ollama 等兼容接口，只要 `LLM_BASE_URL`
-和模型名对应即可。
-
-Embedding 默认由独立的 `embedding` 服务提供，业务后端通过 TEI `/embed` 接口调用 BGE。
-
-```bash
-EMBEDDING_PROVIDER=bge
-EMBEDDING_MODEL=BAAI/bge-small-zh-v1.5
-EMBEDDING_DIM=512
-EMBEDDING_BASE_URL=http://localhost:8080
-```
-
-更换 embedding 模型后需要重新导入索引，让新的向量维度生效：
-
-```bash
-docker compose run --rm backend python -m scripts.seed
-```
-
-密钥只放在 `.env` 或服务器环境变量里，`.env` 已被 gitignore。不要把 key 发到公开聊天或提交到仓库。
-
-## 常见问题
-
-### 容器显示 Exited (137)
-
-Docker Desktop 重启或资源不足时可能发生。重新拉起：
-
-```bash
-docker compose up -d
-docker compose ps
-```
-
-### Cloudflare 隧道报 QUIC / UDP 失败
-
-使用 HTTP/2：
-
-```bash
-cloudflared tunnel --url http://localhost:3000 --no-autoupdate --protocol http2
-```
-
-### 问答没有来源或说“不知道”
-
-1. 确认 `data/documents/` 里有 Markdown 文件。
-2. 重新导入：
-
-```bash
-docker compose run --rm backend python -m scripts.seed
-```
-
-3. 确认 `docker compose ps` 中 backend 是 healthy。
-
-### 端口被占用
-
-在 `.env` 中修改 `BACKEND_PORT` 或 `FRONTEND_PORT`，再重新启动。
-
-## 技术选型说明
-
-### 为什么用 pgvector 而不是专用向量数据库
-
-这个 Agent 的语料是个人作品集，规模通常在几千个片段以内。pgvector 直接挂在现有 PostgreSQL 里，向量、正文和元数据放在同一张表，享受事务、备份和熟悉的运维能力，不用额外维护一个独立服务。专用向量数据库更适合超大语料、独立扩展或极致延迟的场景，在这里属于不必要的复杂度。
-
-### 为什么用 FastAPI 而不是 Node 后端
-
-LangGraph、Langfuse SDK 以及 RAG 生态都以 Python 为一等公民，模型编排、向量检索和可观测性都在同一语言里，后端与评测也共享依赖。FastAPI 的异步模型正好匹配检索加生成这种 I/O 密集链路。用 Node 会额外维护一套 AI 工具链，跨语言切换成本更高。
-
-### 为什么使用 BGE
-
-生产检索默认使用 `BAAI/bge-small-zh-v1.5`，输出 512 维归一化向量。该模型适合当前作品集
-规模和 CPU 部署，启动快于 large 版本。需要更高召回质量时，可将 `EMBEDDING_MODEL` 切换为
-large 版本并同步修改 `EMBEDDING_DIM`。查询侧使用 BGE 推荐的中文检索指令，文档侧不加指令，
-以保证 query/document 向量空间一致。
-
-## 目录
-
-- `backend/`：Python 3.12 + FastAPI + LangGraph + PostgreSQL/pgvector。
-- `frontend/`：Next.js 16 + TypeScript + Tailwind。
-- `eval/`：离线评测，含 Golden Set、检索指标和忠实度检查。
-- `data.example/`：本地数据目录模板（不含真实资料）。
-
-## 评估结果
-
-评测集为 `eval/golden_set.jsonl`（30 条），指标由 `python eval/run_eval.py` 真实计算。
-
-### 切块策略对比
-
-| 指标 | fixed | semantic |
-| --- | --- | --- |
-| Hit@1 | 0.6667 | 0.7333 |
-| Hit@3 | 0.8000 | 0.8333 |
-| Recall@5 | 0.9667 | 0.9000 |
-| MRR | 0.7678 | 0.7856 |
-
-当前语料与 BGE-small 下，`semantic` 的首选命中与 MRR 更高，`fixed` 的 Recall@5 更高。
-详见 `eval/report_chunking.md`。
-
-### 忠实度
-
-随机抽取 10 条，平均忠实度 0.2184，均为 `not_faithful`。当前 LLM 为 mock，尚未真正引用上下文。详见 `eval/report_faithfulness.md`。
-
-## 工程化
-
-- CI：`.github/workflows/ci.yml`，backend 跑 ruff + pytest，frontend 跑 lint + typecheck。
-- 后端质量门禁：`uv run --extra dev ruff check . && uv run --extra dev pytest -q`。
-- 前端质量门禁：`pnpm lint && pnpm typecheck`。
+- [部署指南](docs/deployment.md)涵盖模型配置、资料导入、Docker Compose 启动、管理入口和可选的 Cloudflare Tunnel 演示。
+- [评测复现](eval/report_stage7.md#复现)包含检索对照、并发压测和真实模型回归命令。使用 `-Live` 会调用付费模型接口。
